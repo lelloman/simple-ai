@@ -54,7 +54,8 @@ modes.
 
 Following the LelloDesign Crumbles pattern, the adaptive launcher foreground
 (`ic_launcher_foreground`, 108 dp, viewport 100) draws the artwork unchanged in a
-group scaled 0.66 about the centre, on a white background layer. Android themed
+group scaled 0.62 about the centre (so the whole mark sits inside the 66 dp
+safe circle), on a white background layer. Android themed
 icons (`ic_launcher_monochrome`) use the same geometry in solid monochrome.
 Legacy launchers (API 24-25) have density-specific lossless WebP exports: the
 artwork at 0.8 scale on a white tile with 22% corner radius, and at 0.72 scale on
