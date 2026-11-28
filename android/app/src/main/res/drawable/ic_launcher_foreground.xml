@@ -1,9 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <group android:scaleX="0.74" android:scaleY="0.74" android:translateX="17" android:translateY="17">
-        <path android:pathData="M46 22C40 15 30 17 27 25C17 22 11 31 16 39C8 43 10 55 17 58C13 68 23 79 33 76C38 83 47 81 47 73V26Q47 24 46 22ZM27 25Q34 27 33 33M17 58Q25 57 27 64" android:fillColor="@android:color/transparent" android:strokeColor="#3DDC84" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" />
-        <group android:scaleX="-1" android:translateX="100">
-        <path android:pathData="M46 22C40 15 30 17 27 25C17 22 11 31 16 39C8 43 10 55 17 58C13 68 23 79 33 76C38 83 47 81 47 73V26Q47 24 46 22ZM27 25Q34 27 33 33M17 58Q25 57 27 64" android:fillColor="@android:color/transparent" android:strokeColor="#006C45" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" />
-        </group>
+<!-- SimpleAI adaptive-icon foreground: the Spark mark, scaled to 0.62 so it sits in the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <group
+        android:pivotX="50"
+        android:pivotY="50"
+        android:scaleX="0.62"
+        android:scaleY="0.62">
+        <path
+            android:fillColor="#FFB9FFD2"
+            android:pathData="M78 10 Q80 20 90 22 Q80 24 78 34 Q76 24 66 22 Q76 20 78 10 Z" />
+        <path
+            android:fillColor="#FF3DDC84"
+            android:pathData="M22 12 Q23 21 32 22 Q23 23 22 32 Q21 23 12 22 Q21 21 22 12 Z" />
+        <path
+            android:fillColor="#FF006C45"
+            android:pathData="M46 22 Q50 50 80 54 Q50 58 46 88 Q42 58 12 54 Q42 50 46 22 Z" />
     </group>
 </vector>

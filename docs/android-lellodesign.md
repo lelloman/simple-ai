@@ -21,11 +21,11 @@ The shared scaffold owns the single route heading and system insets. Phones use
 four bottom destinations with Material Symbols Outlined glyphs; detail routes
 show Back and hide bottom navigation. At 760 dp navigation becomes the shared
 collapsible sidebar. The product symbol sits in `LelloProductMark` (on-primary
-on the primary hexagon, the two hemispheres at .78 and full opacity). The
-shared account shape appears in Settings and at the sidebar foot; its label
-reflects the actual gateway sign-in state, without inventing a profile name.
-App routes, approvals, downloads, translations and authentication remain
-app-owned.
+on the primary hexagon, the light, medium and strong sparks at .55, .78 and full
+opacity). The shared account shape appears in Settings and at the sidebar foot;
+its label reflects the actual gateway sign-in state, without inventing a
+profile name. App routes, approvals, downloads, translations and authentication
+remain app-owned.
 
 Screen composition follows the 0.5.0 calm rules: one type scale from
 `LelloTypography`/`LelloTextStyles` (20 sp section headings, 16 sp row titles,
@@ -44,13 +44,23 @@ debug and instrumentation APK builds, tokenizer tests and 16 KB alignment)
 passed. Every route was reviewed in light and dark through Robolectric captures
 with demo data; tablet width and on-device rendering were not re-checked.
 
-The approved product mark is original H02 (H02-A in the refinement gallery):
-two outlined hemispheres with two small folds each. Canonical vector artwork is
-`design/simpleai-brain.svg`. Medium Green (`#3ddc84`) identifies the left half;
-strong Green (`#006c45`) identifies the right half. The user selected two
-components and two artwork tones after exploring the three-tone concepts.
-The artwork colors remain fixed across appearance modes. Adaptive launchers use
-a white background and centered safe-zone artwork; legacy launchers have density
-specific lossless WebP exports. Android themed icons use the same geometry in
-monochrome. In the app, the scaffold shows the same geometry as a single-colour
-symbol (`ic_brand_symbol`) inside `LelloProductMark`.
+The product mark is **Spark**: one large four-pointed spark with two small
+ones above it, three filled shapes on a `0 0 100 100` artboard. Canonical vector
+artwork is `design/simpleai-spark.svg`. Its tones are the green palette's light
+(`#b9ffd2`, top-right spark), medium (`#3ddc84`, top-left spark) and strong
+(`#006c45`, the large spark and SimpleAI's primary). It replaced the earlier H02
+two-hemisphere brain mark. The artwork colors remain fixed across appearance
+modes.
+
+Following the LelloDesign Crumbles pattern, the adaptive launcher foreground
+(`ic_launcher_foreground`, 108 dp, viewport 100) draws the artwork unchanged in a
+group scaled 0.62 about the centre (so the whole mark sits inside the 66 dp
+safe circle), on a white background layer. Android themed
+icons (`ic_launcher_monochrome`) use the same geometry in solid monochrome.
+Legacy launchers (API 24-25) have density-specific lossless WebP exports: the
+artwork at 0.8 scale on a white tile with 22% corner radius, and at 0.72 scale on
+a white circle for the round icon. In the app, the scaffold shows the same
+geometry as a single-colour symbol (`ic_brand_symbol`) inside
+`LelloProductMark`. A web favicon, when one is needed, is generated with
+LelloDesign's `scripts/build-favicons.py design/simpleai-spark.svg --theme
+green-light`.
