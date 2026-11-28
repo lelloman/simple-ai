@@ -1,9 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The H02 hemispheres as a single-colour symbol for LelloProductMark: the left half at .78
-     opacity and the right half at full opacity, so the tinted on-primary mark keeps its two tones. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="100dp" android:height="100dp" android:viewportWidth="100" android:viewportHeight="100">
-        <path android:pathData="M46 22C40 15 30 17 27 25C17 22 11 31 16 39C8 43 10 55 17 58C13 68 23 79 33 76C38 83 47 81 47 73V26Q47 24 46 22ZM27 25Q34 27 33 33M17 58Q25 57 27 64" android:fillColor="@android:color/transparent" android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.78" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round" />
-        <group android:scaleX="-1" android:translateX="100">
-        <path android:pathData="M46 22C40 15 30 17 27 25C17 22 11 31 16 39C8 43 10 55 17 58C13 68 23 79 33 76C38 83 47 81 47 73V26Q47 24 46 22ZM27 25Q34 27 33 33M17 58Q25 57 27 64" android:fillColor="@android:color/transparent" android:strokeColor="#FFFFFFFF" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round" />
-        </group>
+<!-- The Spark mark as a single-colour symbol for LelloProductMark: light, medium and strong pieces
+     at .55, .78 and full opacity, so the tinted on-primary mark keeps its three tones. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100dp"
+    android:height="100dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M78 10 Q80 20 90 22 Q80 24 78 34 Q76 24 66 22 Q76 20 78 10 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.78"
+        android:pathData="M22 12 Q23 21 32 22 Q23 23 22 32 Q21 23 12 22 Q21 21 22 12 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M46 22 Q50 50 80 54 Q50 58 46 88 Q42 58 12 54 Q42 50 46 22 Z" />
 </vector>
