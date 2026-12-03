@@ -260,3 +260,13 @@ feature group, or the worst host when the endpoint has no group) and
 `GET /v1/pressure` returns the server level and each group's `level`, `available`,
 `cold` (every serving host asleep) and advisory `retry_after_secs`. The admin
 dashboard shows per-host levels and receives changes over its WebSocket.
+
+### Deferred dispatch (`X-Simple-AI-Max-Wait`)
+
+Callers that can wait send `X-Simple-AI-Max-Wait: <seconds>` (up to 600 by
+default). The gateway holds the request, grouped by model, until the model is
+loaded, enough requests for it are waiting to justify loading it, or the wait is
+nearly over, so interleaved work for different models causes fewer model swaps.
+Responses echo `X-Simple-AI-Max-Wait-Applied`. Requests without the header are
+unchanged. Off by default (`[deferred] enabled`); see
+[docs/deferred-dispatch.md](../docs/deferred-dispatch.md).

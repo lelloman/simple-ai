@@ -56,6 +56,7 @@ async fn create_test_state() -> Result<Arc<AppState>, AuthError> {
         trusted_proxies: vec![],
         pressure: Default::default(),
         audit: Default::default(),
+        deferred: Default::default(),
     };
 
     let mock_server = MockServer::start().await;

@@ -11,6 +11,7 @@
 pub mod affinity;
 pub mod batch_dispatcher;
 pub mod batch_queue;
+pub mod deferred;
 pub mod model_class;
 pub mod pressure;
 mod registry;
@@ -26,6 +27,9 @@ pub use affinity::{
 };
 pub use batch_dispatcher::BatchDispatcher;
 pub use batch_queue::{BatchQueue, BatchQueueConfig, BatchedResponse, ModelQueueStats};
+pub use deferred::{
+    DeferredGroupStats, DeferredPermit, DeferredQueue, DeferredQueueConfig, RouterResidency,
+};
 pub use model_class::{can_request_model, classify_model, ModelClass, ModelRequest};
 pub use pressure::{PressureLevel, PressureSnapshot, PressureTracker};
 pub use registry::{CapacityReservation, ConnectedRunner, RunnerEvent, RunnerRegistry};

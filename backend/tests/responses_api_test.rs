@@ -53,6 +53,7 @@ async fn create_test_state(
         trusted_proxies: vec![],
         pressure: Default::default(),
         audit: Default::default(),
+        deferred: Default::default(),
     };
 
     let mock_server = MockServer::start().await;

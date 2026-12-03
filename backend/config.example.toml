@@ -180,3 +180,23 @@ embeddings = ["embed_small", "embed_large", "audio_embeddings"]
 tts = ["tts"]
 decisions = ["semantic_decisions", "text_classification"]
 extraction = ["information_extraction"]
+
+[deferred]
+# Requests carrying `X-Simple-AI-Max-Wait: <seconds>` may wait, grouped by
+# model, until their model is loaded or a model swap is worthwhile, instead of
+# forcing a swap immediately. Requests without the header are never affected.
+# Requires gateway mode. When disabled the header is answered with an applied
+# wait of 0. See docs/deferred-dispatch.md.
+enabled = false
+# Largest wait a request may ask for; larger values are clamped.
+max_sync_wait_secs = 600
+# Released deferred requests in flight per model at once, so an interactive
+# request for another model waits for one chunk at most.
+chunk_size = 32
+# Waiting requests for a cold model that justify loading it.
+min_swap_tasks = 64
+# Longest a request waits for others before its cold model is loaded anyway.
+max_accumulate_secs = 120
+# Estimated model load time: a request is released this long before its
+# deadline, so the load fits inside the wait it allowed.
+cold_start_secs = 60

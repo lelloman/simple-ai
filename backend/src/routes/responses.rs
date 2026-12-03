@@ -515,6 +515,13 @@ async fn create_response(
 
     if is_streaming {
         let stream_body = if state.config.gateway.enabled {
+            let _deferred = state
+                .request_scheduler
+                .defer(
+                    &model,
+                    crate::gateway::deferred::max_wait_from_headers(&headers),
+                )
+                .await;
             let scheduled = match state
                 .request_scheduler
                 .chat_completion_stream(
@@ -650,6 +657,13 @@ async fn create_response(
     let result = Abortable::new(
         async {
             if state.config.gateway.enabled {
+                let _deferred = state
+                    .request_scheduler
+                    .defer(
+                        &model,
+                        crate::gateway::deferred::max_wait_from_headers(&headers),
+                    )
+                    .await;
                 match state
                     .request_scheduler
                     .chat_completion(

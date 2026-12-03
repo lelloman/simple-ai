@@ -234,14 +234,29 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             (None, None)
         };
 
-    let request_scheduler = Arc::new(RequestScheduler::new(
+    let mut request_scheduler = RequestScheduler::new(
         inference_router.clone(),
         runner_registry.clone(),
         wake_service.clone(),
         router_telemetry.clone(),
         batch_queue.clone(),
         config.routing.clone(),
-    ));
+    );
+    let deferred_enabled = config.gateway.enabled && config.deferred.enabled;
+    if deferred_enabled {
+        let queue_config = simple_ai_backend::gateway::DeferredQueueConfig::from(&config.deferred);
+        tracing::info!(?queue_config, "Deferred dispatch enabled");
+        request_scheduler = request_scheduler.with_deferred(Arc::new(
+            simple_ai_backend::gateway::DeferredQueue::new(
+                queue_config,
+                Box::new(simple_ai_backend::gateway::RouterResidency::new(
+                    inference_router.clone(),
+                    runner_registry.clone(),
+                )),
+            ),
+        ));
+    }
+    let request_scheduler = Arc::new(request_scheduler);
 
     // Advisory pressure levels: failures come from logged responses, waits from
     // the registry and router telemetry, sampled once per second.
@@ -299,11 +314,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Static admin UI HTML
     const ADMIN_UI_HTML: &str = include_str!("../static/admin.html");
 
-    // Build /v1 routes, optionally with rate limiting
-    let v1_routes = simple_ai_backend::routes::chat::router(state.clone())
-        .merge(simple_ai_backend::routes::decisions::router(state.clone()))
-        .merge(simple_ai_backend::routes::summaries::router(state.clone()))
+    // Routes that honour X-Simple-AI-Max-Wait. Others ignore the header, as
+    // before, and do not echo an applied wait.
+    let deferrable_routes = simple_ai_backend::routes::chat::router(state.clone())
+        .merge(simple_ai_backend::routes::responses::router(state.clone()))
         .merge(simple_ai_backend::routes::embeddings::router(state.clone()))
+        .merge(simple_ai_backend::routes::summaries::router(state.clone()))
         .merge(simple_ai_backend::routes::extractions::router(
             state.clone(),
         ))
@@ -316,12 +332,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .merge(simple_ai_backend::routes::audio_embeddings::router(
             state.clone(),
         ))
+        .merge(simple_ai_backend::routes::speech::router(state.clone()))
+        .layer(simple_server::web::middleware::from_fn_with_state(
+            simple_ai_backend::gateway::deferred::MaxWaitPolicy {
+                cap_secs: deferred_enabled.then_some(config.deferred.max_sync_wait_secs),
+            },
+            simple_ai_backend::gateway::deferred::max_wait_middleware,
+        ));
+
+    // Build /v1 routes, optionally with rate limiting
+    let v1_routes = deferrable_routes
+        .merge(simple_ai_backend::routes::decisions::router(state.clone()))
         .merge(simple_ai_backend::routes::extract::router(state.clone()))
         .merge(simple_ai_backend::routes::language::router(state.clone()))
         .merge(simple_ai_backend::routes::models::router(state.clone()))
         .merge(simple_ai_backend::routes::ocr::router(state.clone()))
-        .merge(simple_ai_backend::routes::responses::router(state.clone()))
-        .merge(simple_ai_backend::routes::speech::router(state.clone()))
         .merge(simple_ai_backend::routes::pressure::router(
             pressure.clone(),
         ))
@@ -396,6 +421,9 @@ fn cors_policy() -> simple_server::cors::CorsLayer {
             simple_server::web::http::HeaderName::from_static(
                 simple_ai_backend::routes::pressure::PRESSURE_GROUP_HEADER,
             ),
+            simple_server::web::http::HeaderName::from_static(
+                simple_ai_backend::gateway::deferred::MAX_WAIT_APPLIED_HEADER,
+            ),
         ])
         .build()
         .expect("static wildcard CORS policy without credentials")
@@ -458,10 +486,10 @@ mod cors_tests {
                         .headers()
                         .contains_key("access-control-expose-headers"));
                 } else {
-                    // Browser clients may read the advisory pressure headers.
+                    // Browser clients may read the advisory pressure and applied-wait headers.
                     assert_eq!(
                         response.headers()["access-control-expose-headers"],
-                        "x-model-revision,x-runner-id,x-simpleai-pressure,x-simpleai-pressure-group"
+                        "x-model-revision,x-runner-id,x-simpleai-pressure,x-simpleai-pressure-group,x-simple-ai-max-wait-applied"
                     );
                 }
                 assert_eq!(

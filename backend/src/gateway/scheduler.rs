@@ -67,6 +67,7 @@ pub struct RequestScheduler {
     wake_service: Arc<WakeService>,
     router_telemetry: Arc<RouterTelemetry>,
     batch_queue: Option<Arc<BatchQueue>>,
+    deferred: Option<Arc<super::DeferredQueue>>,
     routing_config: RoutingConfig,
 }
 
@@ -89,7 +90,32 @@ impl RequestScheduler {
             wake_service,
             router_telemetry,
             batch_queue,
+            deferred: None,
             routing_config,
+        }
+    }
+
+    /// Enable deferred dispatch for requests that carry a max wait.
+    pub fn with_deferred(mut self, queue: Arc<super::DeferredQueue>) -> Self {
+        self.deferred = Some(queue);
+        self
+    }
+
+    pub fn deferred_queue(&self) -> Option<&Arc<super::DeferredQueue>> {
+        self.deferred.as_ref()
+    }
+
+    /// Wait, if the caller allowed it, until `selector` is cheap to run. Hold
+    /// the returned permit until the response is complete. Returns immediately
+    /// with `None` when deferral is disabled or no wait was requested.
+    pub async fn defer(
+        &self,
+        selector: &str,
+        max_wait: Option<Duration>,
+    ) -> Option<super::DeferredPermit> {
+        match (&self.deferred, max_wait) {
+            (Some(queue), Some(max_wait)) => queue.wait(selector, Some(max_wait)).await,
+            _ => None,
         }
     }
 
