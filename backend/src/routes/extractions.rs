@@ -72,6 +72,13 @@ async fn create_extractions(
         .log_request(&req_log)
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
 
+    let _deferred = state
+        .request_scheduler
+        .defer(
+            &model,
+            crate::gateway::deferred::max_wait_from_headers(&headers),
+        )
+        .await;
     let scheduled = state
         .request_scheduler
         .extraction(&req_log.id, &model, &model_request, &request)

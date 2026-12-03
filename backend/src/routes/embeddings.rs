@@ -133,6 +133,13 @@ async fn create_embeddings(
 
     // Forward to appropriate backend (gateway or direct Ollama)
     let result = if state.config.gateway.enabled {
+        let _deferred = state
+            .request_scheduler
+            .defer(
+                &model,
+                crate::gateway::deferred::max_wait_from_headers(&headers),
+            )
+            .await;
         match state
             .request_scheduler
             .embeddings(&req_log.id, &model, &model_request, &request)

@@ -42,6 +42,65 @@ pub struct Config {
     /// Audit log settings.
     #[serde(default)]
     pub audit: AuditConfig,
+    /// Deferred dispatch for requests that may wait (`X-Simple-AI-Max-Wait`).
+    #[serde(default)]
+    pub deferred: DeferredConfig,
+}
+
+/// Deferred dispatch: requests carrying `X-Simple-AI-Max-Wait` wait, grouped
+/// by model, until their model is loaded or a swap is worthwhile.
+/// Requests without the header are never affected.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeferredConfig {
+    /// Off by default: the header is then accepted, answered with an applied
+    /// wait of 0, and the request runs immediately.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Largest wait a sync request may ask for; larger values are clamped.
+    #[serde(default = "default_deferred_max_sync_wait_secs")]
+    pub max_sync_wait_secs: u64,
+    /// Released deferred requests in flight per model at once.
+    #[serde(default = "default_deferred_chunk_size")]
+    pub chunk_size: usize,
+    /// Waiting requests for a model that justify loading it.
+    #[serde(default = "default_deferred_min_swap_tasks")]
+    pub min_swap_tasks: usize,
+    /// Longest a request waits for others before its model is loaded anyway.
+    #[serde(default = "default_deferred_max_accumulate_secs")]
+    pub max_accumulate_secs: u64,
+    /// Estimated model load time; a request is released this long before its
+    /// deadline so the load fits inside the wait it allowed.
+    #[serde(default = "default_deferred_cold_start_secs")]
+    pub cold_start_secs: u64,
+}
+
+impl Default for DeferredConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_sync_wait_secs: default_deferred_max_sync_wait_secs(),
+            chunk_size: default_deferred_chunk_size(),
+            min_swap_tasks: default_deferred_min_swap_tasks(),
+            max_accumulate_secs: default_deferred_max_accumulate_secs(),
+            cold_start_secs: default_deferred_cold_start_secs(),
+        }
+    }
+}
+
+fn default_deferred_max_sync_wait_secs() -> u64 {
+    600
+}
+fn default_deferred_chunk_size() -> usize {
+    32
+}
+fn default_deferred_min_swap_tasks() -> usize {
+    64
+}
+fn default_deferred_max_accumulate_secs() -> u64 {
+    120
+}
+fn default_deferred_cold_start_secs() -> u64 {
+    60
 }
 
 /// Audit log settings.

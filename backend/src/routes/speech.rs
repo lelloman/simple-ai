@@ -235,6 +235,13 @@ async fn create_speech(
 
     let mut runner_id: Option<String> = None;
     let mut wol_sent = false;
+    let _deferred = state
+        .request_scheduler
+        .defer(
+            &model,
+            crate::gateway::deferred::max_wait_from_headers(&headers),
+        )
+        .await;
     let result = match state
         .request_scheduler
         .speech(&req_log.id, &model, &model_request, &request)
