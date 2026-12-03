@@ -15,7 +15,7 @@ soon as they are claimed without grouping.
 `POST /v1/jobs`, multipart, with the usual inference credentials:
 
 - `spec`: JSON, required.
-- `file`: the input, optional (needed by `ocr`). Stored once however many
+- `file`: the input, optional (needed by `ocr` and `audio.embeddings`). Stored once however many
   tasks use it.
 
 ```bash
@@ -44,9 +44,20 @@ session, for example one session per import or per worker.
 | `deadline_secs` | When results are wanted, from submission. Default 3600, at most `max_deadline_secs` (24 h). |
 | `metadata` | Any JSON, echoed back unchanged. |
 | `tasks[].id` | Optional; letters, digits, `_`, `.`, `-`, up to 64; unique in the job. Default `t0`, `t1`, … |
-| `tasks[].type` | `ocr`, `embeddings` or `chat.completions`. |
-| `tasks[].body` | Request body for `embeddings` / `chat.completions`, as for the sync endpoint. |
-| `tasks[].options` | Options for `ocr`, as for `/v1/ocr`. |
+| `tasks[].type` | One of the types below. |
+| `tasks[].body` | Request body, for the JSON types, as for the sync endpoint. |
+| `tasks[].options` | Options, for the file types, as for the sync endpoint's `options` part. |
+
+| Type | Sync endpoint | Takes |
+|---|---|---|
+| `ocr` | `/v1/ocr` | `file`, optional `options` |
+| `audio.embeddings` | `/v1/audio/embeddings` | `file`, `options` |
+| `embeddings` | `/v1/embeddings` | `body` |
+| `chat.completions` | `/v1/chat/completions` | `body` |
+| `translations` | `/v1/translations` | `body` |
+| `summaries` | `/v1/summaries` | `body` |
+| `classifications` | `/v1/classifications` | `body` |
+| `extractions` | `/v1/extractions` | `body` |
 
 Tasks are validated like their sync endpoints, including model permissions.
 `chat.completions` does not accept `stream: true` or `prompt_cache_key`.
@@ -209,5 +220,4 @@ output areas are (`GET /admin/api/deferred`).
 
 ## Not yet
 
-- Other task types (translations, summaries, classifications, extractions,
-  audio) and ScT's image embedding and face recognition (phase 4).
+- Image embedding and face recognition: no runner engine serves them yet.

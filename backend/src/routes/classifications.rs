@@ -20,7 +20,7 @@ use crate::{AppState, RequestEvent};
 const MAX_INPUTS: usize = 256;
 const MAX_LABELS: usize = 32;
 
-fn validate(request: &ClassificationRequest) -> Result<(), (StatusCode, String)> {
+pub(crate) fn validate(request: &ClassificationRequest) -> Result<(), (StatusCode, String)> {
     let input_count = request.input.len();
     if request.input.is_empty() || input_count > MAX_INPUTS {
         return Err((

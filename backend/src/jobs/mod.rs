@@ -29,6 +29,11 @@ pub enum TaskKind {
     Ocr,
     Embeddings,
     ChatCompletions,
+    Translations,
+    Summaries,
+    Classifications,
+    Extractions,
+    AudioEmbeddings,
 }
 
 impl TaskKind {
@@ -37,6 +42,11 @@ impl TaskKind {
             "ocr" => Some(Self::Ocr),
             "embeddings" => Some(Self::Embeddings),
             "chat.completions" => Some(Self::ChatCompletions),
+            "translations" => Some(Self::Translations),
+            "summaries" => Some(Self::Summaries),
+            "classifications" => Some(Self::Classifications),
+            "extractions" => Some(Self::Extractions),
+            "audio.embeddings" => Some(Self::AudioEmbeddings),
             _ => None,
         }
     }
@@ -46,6 +56,11 @@ impl TaskKind {
             Self::Ocr => "ocr",
             Self::Embeddings => "embeddings",
             Self::ChatCompletions => "chat.completions",
+            Self::Translations => "translations",
+            Self::Summaries => "summaries",
+            Self::Classifications => "classifications",
+            Self::Extractions => "extractions",
+            Self::AudioEmbeddings => "audio.embeddings",
         }
     }
 
@@ -55,7 +70,29 @@ impl TaskKind {
             Self::Ocr => "/v1/ocr",
             Self::Embeddings => "/v1/embeddings",
             Self::ChatCompletions => "/v1/chat/completions",
+            Self::Translations => "/v1/translations",
+            Self::Summaries => "/v1/summaries",
+            Self::Classifications => "/v1/classifications",
+            Self::Extractions => "/v1/extractions",
+            Self::AudioEmbeddings => "/v1/audio/embeddings",
         }
+    }
+
+    /// Every type, for error messages and docs.
+    pub const ALL: [TaskKind; 8] = [
+        Self::Ocr,
+        Self::Embeddings,
+        Self::ChatCompletions,
+        Self::Translations,
+        Self::Summaries,
+        Self::Classifications,
+        Self::Extractions,
+        Self::AudioEmbeddings,
+    ];
+
+    /// Whether the task reads the job's input file.
+    pub fn needs_input(self) -> bool {
+        matches!(self, Self::Ocr | Self::AudioEmbeddings)
     }
 }
 

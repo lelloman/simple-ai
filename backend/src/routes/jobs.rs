@@ -174,20 +174,58 @@ fn validate_task(
         ));
     }
     let kind = TaskKind::parse(&spec.kind).ok_or_else(|| {
+        let supported: Vec<_> = TaskKind::ALL.iter().map(|k| k.as_str()).collect();
         format!(
-            "task {task_id}: unknown type {:?}; supported: ocr, embeddings, chat.completions",
-            spec.kind
+            "task {task_id}: unknown type {:?}; supported: {}",
+            spec.kind,
+            supported.join(", ")
         )
     })?;
+    // Parse `body` for a JSON task type; such types take no `options`.
+    fn body<T: serde::de::DeserializeOwned>(
+        task_id: &str,
+        kind: TaskKind,
+        body: Option<serde_json::Value>,
+        options: &Option<serde_json::Value>,
+    ) -> Result<T, String> {
+        if options.is_some() {
+            return Err(format!(
+                "task {task_id}: {} does not take options",
+                kind.as_str()
+            ));
+        }
+        serde_json::from_value(
+            body.ok_or_else(|| format!("task {task_id}: {} needs a body", kind.as_str()))?,
+        )
+        .map_err(|e| format!("task {task_id}: invalid body: {e}"))
+    }
+    // Model rules shared by the class-routed text endpoints.
+    let class_model = |model: &str, class: Option<ModelClass>| -> Result<String, String> {
+        let model_request = ModelRequest::parse(model);
+        if let (Some(required), ModelRequest::Class(class)) = (class, &model_request) {
+            if *class != required {
+                return Err(format!(
+                    "task {task_id}: {} requires class:{required} or a specific model",
+                    kind.as_str()
+                ));
+            }
+        }
+        if !can_request_model(&auth_user.roles, &model_request) {
+            return Err(format!(
+                "task {task_id}: permission denied: request a class or use a model:specific role"
+            ));
+        }
+        Ok(model_selector(&model_request))
+    };
+    if kind.needs_input() && !has_input {
+        return Err(format!("task {task_id}: {} needs a file", kind.as_str()));
+    }
     let field_error =
         |field: &str| format!("task {task_id}: {} does not take {field}", kind.as_str());
     let (selector, request) = match kind {
         TaskKind::Ocr => {
             if spec.body.is_some() {
                 return Err(field_error("body"));
-            }
-            if !has_input {
-                return Err(format!("task {task_id}: ocr needs a file"));
             }
             let options: OcrOptions = match spec.options {
                 Some(value) => serde_json::from_value(value)
@@ -259,6 +297,83 @@ fn validate_task(
             (
                 model_selector(&model_request),
                 serde_json::to_string(&request).map_err(|e| e.to_string())?,
+            )
+        }
+        TaskKind::Translations => {
+            let request: simple_ai_common::TranslationRequest =
+                body(&task_id, kind, spec.body, &spec.options)?;
+            request
+                .validate()
+                .map_err(|e| format!("task {task_id}: {e}"))?;
+            let selector = class_model(&request.model, Some(ModelClass::Translate))?;
+            (
+                selector,
+                serde_json::to_string(&request).map_err(|e| e.to_string())?,
+            )
+        }
+        TaskKind::Summaries => {
+            let request: simple_ai_common::SummaryRequest =
+                body(&task_id, kind, spec.body, &spec.options)?;
+            request
+                .validate()
+                .map_err(|e| format!("task {task_id}: {e}"))?;
+            let selector = class_model(&request.model, Some(ModelClass::Summarize))?;
+            (
+                selector,
+                serde_json::to_string(&request).map_err(|e| e.to_string())?,
+            )
+        }
+        TaskKind::Classifications => {
+            let request: simple_ai_common::ClassificationRequest =
+                body(&task_id, kind, spec.body, &spec.options)?;
+            super::classifications::validate(&request)
+                .map_err(|(_, e)| format!("task {task_id}: {e}"))?;
+            let selector = class_model(&request.model, None)?;
+            (
+                selector,
+                serde_json::to_string(&request).map_err(|e| e.to_string())?,
+            )
+        }
+        TaskKind::Extractions => {
+            let request: simple_ai_common::ExtractionRequest =
+                body(&task_id, kind, spec.body, &spec.options)?;
+            request
+                .validate()
+                .map_err(|e| format!("task {task_id}: {e}"))?;
+            let selector = class_model(&request.model, Some(ModelClass::InformationExtraction))?;
+            (
+                selector,
+                serde_json::to_string(&request).map_err(|e| e.to_string())?,
+            )
+        }
+        TaskKind::AudioEmbeddings => {
+            if spec.body.is_some() {
+                return Err(field_error("body"));
+            }
+            let options: simple_ai_common::AudioEmbeddingOptions = serde_json::from_value(
+                spec.options
+                    .ok_or_else(|| format!("task {task_id}: audio.embeddings needs options"))?,
+            )
+            .map_err(|e| format!("task {task_id}: invalid options: {e}"))?;
+            let model_request = ModelRequest::parse(&options.model);
+            if !matches!(model_request, ModelRequest::Specific(_)) {
+                return Err(format!(
+                    "task {task_id}: audio.embeddings requires a specific model id"
+                ));
+            }
+            if !super::audio_embeddings::can_request_audio_embedding_model(
+                &auth_user.roles,
+                &model_request,
+                &options.model,
+                &state.config.models,
+            ) {
+                return Err(format!(
+                    "task {task_id}: permission denied: configure the model under [models].audio_embeddings or use a model:specific role"
+                ));
+            }
+            (
+                options.model.clone(),
+                serde_json::to_string(&options).map_err(|e| e.to_string())?,
             )
         }
     };
