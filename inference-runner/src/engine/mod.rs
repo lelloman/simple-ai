@@ -222,6 +222,46 @@ pub trait InferenceEngine: Send + Sync {
         )))
     }
 
+    /// Embed one image.
+    async fn image_embedding(
+        &self,
+        _model_id: &str,
+        _file_name: String,
+        _file_bytes: Vec<u8>,
+        _options: &simple_ai_common::ImageEmbeddingOptions,
+    ) -> Result<simple_ai_common::ImageEmbeddingResponse> {
+        Err(crate::error::Error::NotSupported(format!(
+            "Image embeddings not supported by {} engine",
+            self.engine_type()
+        )))
+    }
+
+    /// Embed texts into an image embedding model's space.
+    async fn image_text_embedding(
+        &self,
+        _model_id: &str,
+        _request: &simple_ai_common::ImageTextEmbeddingRequest,
+    ) -> Result<simple_ai_common::ImageTextEmbeddingResponse> {
+        Err(crate::error::Error::NotSupported(format!(
+            "Image text embeddings not supported by {} engine",
+            self.engine_type()
+        )))
+    }
+
+    /// Detect faces in one image and embed each.
+    async fn faces(
+        &self,
+        _model_id: &str,
+        _file_name: String,
+        _file_bytes: Vec<u8>,
+        _options: &simple_ai_common::FaceOptions,
+    ) -> Result<simple_ai_common::FaceResponse> {
+        Err(crate::error::Error::NotSupported(format!(
+            "Face analysis not supported by {} engine",
+            self.engine_type()
+        )))
+    }
+
     /// Generate speech audio for the given input text.
     async fn speech(&self, _model_id: &str, _request: &SpeechRequest) -> Result<reqwest::Response> {
         Err(crate::error::Error::NotSupported(format!(
@@ -230,6 +270,9 @@ pub trait InferenceEngine: Send + Sync {
         )))
     }
 }
+
+mod vision;
+pub use vision::VisionEngine;
 
 mod text_embeddings;
 pub use text_embeddings::TextEmbeddingEngine;

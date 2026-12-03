@@ -16,6 +16,11 @@ pub mod responses;
 pub mod speech;
 pub mod translation;
 pub use translation::*;
+pub mod vision;
+pub use vision::{
+    Face, FaceOptions, FaceResponse, ImageEmbeddingOptions, ImageEmbeddingResponse,
+    ImageTextEmbedding, ImageTextEmbeddingRequest, ImageTextEmbeddingResponse,
+};
 
 pub use audio_embeddings::{
     AudioEmbeddingModelInfo, AudioEmbeddingNamespaceInfo, AudioEmbeddingOptions,

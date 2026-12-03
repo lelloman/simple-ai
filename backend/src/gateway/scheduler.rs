@@ -535,6 +535,36 @@ impl RequestScheduler {
         })
     }
 
+    /// Run a vision request (`/v1/images/embeddings`,
+    /// `/v1/images/text-embeddings` or `/v1/faces`) on a runner offering `model`.
+    pub async fn vision<Resp: serde::de::DeserializeOwned>(
+        &self,
+        request_id: &str,
+        model: &str,
+        model_request: &ModelRequest,
+        path: &str,
+        file: Option<(String, Vec<u8>)>,
+        body: serde_json::Value,
+    ) -> Result<ScheduledResponse<Resp>, SchedulerError> {
+        let prepared = self
+            .prepare_for_request(request_id, model, model_request, None)
+            .await?;
+        let _activity = self
+            .wake_service
+            .keep_runner_awake(prepared.plan.runner.id.clone());
+        let routed = self
+            .inference_router
+            .vision(model, path, file, body)
+            .await?;
+        Ok(ScheduledResponse {
+            model_revision: routed.model_revision.clone(),
+            response: routed.response,
+            runner_id: routed.runner_id,
+            resolved_model: routed.resolved_model,
+            wol_sent: prepared.wol_sent,
+        })
+    }
+
     pub async fn speech(
         &self,
         request_id: &str,

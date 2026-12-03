@@ -40,6 +40,9 @@ fn class_for_path(path: &str) -> Option<ModelClass> {
     [
         ("/audio/embeddings", ModelClass::AudioEmbeddings),
         ("/audio/speech", ModelClass::Tts),
+        ("/images/embeddings", ModelClass::Vision),
+        ("/images/text-embeddings", ModelClass::Vision),
+        ("/faces", ModelClass::Vision),
         ("/embeddings", ModelClass::EmbedSmall),
         ("/classifications", ModelClass::TextClassification),
         ("/decisions", ModelClass::SemanticDecisions),

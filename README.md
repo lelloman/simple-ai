@@ -81,6 +81,8 @@ Rust-based API gateway that provides OpenAI-compatible endpoints with authentica
 - [W8A8 site summary API and operator rollout](docs/summaries.md) through `/v1/summaries`
 - [Batched tagging with JSON-schema output](docs/tagging.md) through chat `class:tag`
 - Batched MADLAD translation through `/v1/translations` ([API and rollout](docs/translations.md))
+- [Image embeddings and face analysis](docs/vision.md) through `/v1/images/embeddings` and `/v1/faces`
+- [Async jobs](docs/async-jobs.md) and [deferred dispatch](docs/deferred-dispatch.md) to group work per model
 - OIDC JWT authentication via JWKS
 - Language detection (176 languages via FastText)
 - Full audit logging to SQLite
@@ -438,6 +440,10 @@ See [model revision and runner response metadata](docs/model-revisions.md).
 | `/v1/audio/voices` | GET | Yes | List available text-to-speech voices |
 | `/v1/detect-language` | POST | Yes | Language detection |
 | `/v1/translations` | POST | Yes | Batched translation (`class:translate`) |
+| `/v1/images/embeddings` | POST | Yes | Image embedding ([vision](docs/vision.md)) |
+| `/v1/images/text-embeddings` | POST | Yes | Text embeddings in an image model's space |
+| `/v1/faces` | POST | Yes | Face detection and identity embeddings |
+| `/v1/jobs` | POST | Yes | Async jobs ([docs](docs/async-jobs.md)) |
 | `/ws/runners` | WebSocket | Token | Runner registration |
 | `/admin/runners` | GET | Yes | List connected runners |
 
@@ -449,6 +455,7 @@ See [model revision and runner response metadata](docs/model-revisions.md).
 | `/v1/chat/completions` | POST | Chat completion |
 | `/v1/audio/speech` | POST | Text-to-speech |
 | `/v1/translations` | POST | Batched translation |
+| `/v1/images/embeddings`, `/v1/images/text-embeddings`, `/v1/faces` | POST | Vision engine |
 
 ---
 

@@ -220,6 +220,13 @@ async fn execute(
             )
         }
         TaskKind::AudioEmbeddings => run_audio_embeddings(state, jobs, task, &req_log.id).await,
+        TaskKind::ImageEmbeddings => {
+            run_vision::<simple_ai_common::ImageEmbeddingResponse>(state, jobs, task, &req_log.id)
+                .await
+        }
+        TaskKind::Faces => {
+            run_vision::<simple_ai_common::FaceResponse>(state, jobs, task, &req_log.id).await
+        }
     };
 
     let mut resp_log = Response::new(
@@ -285,6 +292,36 @@ async fn run_audio_embeddings(
                     .unwrap_or_else(|| "upload.bin".to_string()),
                 bytes,
                 task.request.clone(),
+            )
+            .await,
+    )
+}
+
+async fn run_vision<Resp: serde::de::DeserializeOwned + serde::Serialize>(
+    state: &AppState,
+    jobs: &JobService,
+    task: &ClaimedTask,
+    log_id: &str,
+) -> Result<Executed, TaskFailure> {
+    let bytes = read_job_input(jobs, task).await?;
+    let options: serde_json::Value = parse(task)?;
+    let kind = TaskKind::parse(&task.kind).expect("task kind checked by caller");
+    let model = ModelRequest::parse(&task.selector);
+    scheduled(
+        state
+            .request_scheduler
+            .vision::<Resp>(
+                log_id,
+                &task.selector,
+                &model,
+                kind.audit_path(),
+                Some((
+                    task.input_name
+                        .clone()
+                        .unwrap_or_else(|| "upload.bin".to_string()),
+                    bytes,
+                )),
+                options,
             )
             .await,
     )

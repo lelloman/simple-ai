@@ -313,9 +313,11 @@ max_accumulate_secs = 120
    inside a deferred queue group.
 4. **More task types.** Done for every existing endpoint: `translations`,
    `summaries`, `classifications`, `extractions` and `audio.embeddings` join
-   `ocr`, `embeddings` and `chat.completions`. Still open: ScT's image
-   embedding and face detection/recognition, which need runner engines and
-   sync endpoints first (separate capability work).
+   `ocr`, `embeddings` and `chat.completions`. ScT's image embedding and
+   face detection/recognition followed as a runner `vision` engine, sync
+   endpoints (`/v1/images/embeddings`, `/v1/images/text-embeddings`,
+   `/v1/faces`) and the `image.embeddings` and `faces` task types; see
+   [../vision.md](../vision.md).
 5. **Later, if needed.** Runner-side priority in the engine-swap queue, so the
    runner can tell deferred work from interactive work; inputs by URL;
    learned cold-start estimates.

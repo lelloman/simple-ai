@@ -316,6 +316,7 @@ fn compute_protected_classes(
         ModelClass::EmbedLarge,
         ModelClass::AudioEmbeddings,
         ModelClass::Tts,
+        ModelClass::Vision,
         ModelClass::TextClassification,
         ModelClass::InformationExtraction,
         ModelClass::Translate,

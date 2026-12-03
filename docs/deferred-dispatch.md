@@ -33,7 +33,8 @@ curl "$SIMPLE_AI_URL/v1/embeddings" \
 
 Endpoints that honour the header: `/v1/chat/completions`, `/v1/responses`,
 `/v1/embeddings`, `/v1/summaries`, `/v1/extractions`, `/v1/translations`,
-`/v1/classifications`, `/v1/audio/embeddings`, `/v1/audio/speech`. Other
+`/v1/classifications`, `/v1/audio/embeddings`, `/v1/audio/speech`,
+`/v1/images/embeddings`, `/v1/images/text-embeddings`, `/v1/faces`. Other
 endpoints (`/v1/decisions`, `/v1/ocr`, …) ignore it and do not echo an applied
 wait.
 

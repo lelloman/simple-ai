@@ -35,6 +35,7 @@ base_url = "http://localhost:11434"
 # llama_cpp = "cuda:0"
 # ollama = "cuda:0"
 # audio_embeddings = "cuda:0"
+# vision = "cuda:0"
 # tts = "cuda:0"
 # classification = "cuda:0"
 
@@ -148,6 +149,28 @@ base_url = "http://localhost:11434"
 # gpu_layers = 99
 # opportunistic_unload_cooldown_secs = 600
 # startup_timeout_secs = 300
+
+# Vision engine: image embeddings (/v1/images/embeddings, /v1/images/text-embeddings)
+# and faces (/v1/faces). Disabled by default. Each model runs as its own provider
+# process, started on load with --model <id> --port <port> --kind <kind> plus the
+# model's args. Build the environment with scripts/setup-vision.sh.
+#
+# [engines.vision]
+# enabled = true
+# command = ["/home/lelloman/simple-ai-vision/.venv/bin/python", "/home/lelloman/simple-ai-vision-provider.py"]
+# max_file_mb = 50
+# max_loaded_models = 2          # both models are small; keep them resident together
+# startup_timeout_secs = 300
+#
+# [[engines.vision.models]]
+# id = "siglip2-base"            # 768-dim, image and text in one space
+# kind = "image_embedding"
+# args = ["--open-clip-model", "ViT-B-16-SigLIP2", "--open-clip-pretrained", "webli", "--half"]
+#
+# [[engines.vision.models]]
+# id = "buffalo-l"               # face detection + 512-dim ArcFace identity embeddings
+# kind = "faces"
+# args = ["--insightface-pack", "buffalo_l", "--insightface-root", "/home/lelloman/simple-ai-vision/insightface"]
 
 # Audio embedding engine. Disabled by default. Models are loaded on demand,
 # like LLM models: when the gateway sends LoadModel, the runner starts the

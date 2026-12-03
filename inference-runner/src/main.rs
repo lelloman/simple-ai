@@ -171,6 +171,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if let Some(ref vision_config) = config.engines.vision {
+        if vision_config.enabled {
+            let engine = Arc::new(engine::VisionEngine::new(vision_config.clone()));
+            registry.register(engine).await;
+            tracing::info!(
+                "Registered vision engine with {} models",
+                vision_config.models.len()
+            );
+        }
+    }
+
     if let Some(ref tts_config) = config.engines.tts {
         if tts_config.enabled {
             let engine = Arc::new(TtsEngine::new(tts_config.clone()));
