@@ -246,6 +246,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if deferred_enabled {
         let queue_config = simple_ai_backend::gateway::DeferredQueueConfig::from(&config.deferred);
         tracing::info!(?queue_config, "Deferred dispatch enabled");
+        let unknown = config.deferred.unknown_default_wait_classes();
+        if !unknown.is_empty() {
+            tracing::warn!(
+                ?unknown,
+                "[deferred] class_default_wait_secs names unknown model classes; they are ignored"
+            );
+        }
         request_scheduler = request_scheduler.with_deferred(Arc::new(
             simple_ai_backend::gateway::DeferredQueue::new(
                 queue_config,

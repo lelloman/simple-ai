@@ -203,6 +203,45 @@ pub struct DeferredConfig {
     /// deadline so the load fits inside the wait it allowed.
     #[serde(default = "default_deferred_cold_start_secs")]
     pub cold_start_secs: u64,
+    /// Wait applied to sync requests without `X-Simple-AI-Max-Wait`, by
+    /// lowercase API key name: bulk clients are deferred without changing
+    /// their code. Unlisted keys run at once, as before.
+    #[serde(default)]
+    pub key_default_wait_secs: HashMap<String, u64>,
+    /// Wait applied to sync requests without the header and without a key
+    /// default, by model class name (`vision`, `tagger`, ...).
+    #[serde(default)]
+    pub class_default_wait_secs: HashMap<String, u64>,
+}
+
+impl DeferredConfig {
+    /// The operator's default wait for a request that sent no
+    /// `X-Simple-AI-Max-Wait`: its API key's, else its model class's, clamped
+    /// to `max_sync_wait_secs`. `None` when neither is configured.
+    pub fn default_wait(
+        &self,
+        api_key_name: Option<&str>,
+        class: Option<crate::gateway::ModelClass>,
+    ) -> Option<std::time::Duration> {
+        let secs = api_key_name
+            .and_then(|name| self.key_default_wait_secs.get(&name.to_lowercase()))
+            .or_else(|| class.and_then(|class| self.class_default_wait_secs.get(class.as_str())))?;
+        Some(std::time::Duration::from_secs(
+            (*secs).min(self.max_sync_wait_secs),
+        ))
+    }
+
+    /// Names in `class_default_wait_secs` that are not model classes.
+    pub fn unknown_default_wait_classes(&self) -> Vec<&str> {
+        let mut unknown: Vec<&str> = self
+            .class_default_wait_secs
+            .keys()
+            .map(String::as_str)
+            .filter(|name| crate::gateway::ModelClass::from_str(name).is_none())
+            .collect();
+        unknown.sort_unstable();
+        unknown
+    }
 }
 
 impl Default for DeferredConfig {
@@ -214,6 +253,8 @@ impl Default for DeferredConfig {
             min_swap_tasks: default_deferred_min_swap_tasks(),
             max_accumulate_secs: default_deferred_max_accumulate_secs(),
             cold_start_secs: default_deferred_cold_start_secs(),
+            key_default_wait_secs: HashMap::new(),
+            class_default_wait_secs: HashMap::new(),
         }
     }
 }
@@ -1084,6 +1125,53 @@ mod tests {
         assert!(audit.keeps_bodies(None));
         assert!(AuditConfig::default().keeps_bodies(Some("SanCerchino")));
         assert_eq!(audit.metadata_retention_days.get("sancerchino"), Some(&7));
+    }
+
+    #[test]
+    fn deferred_default_wait_by_key_then_class() {
+        use crate::gateway::ModelClass;
+        use std::time::Duration;
+        let deferred: DeferredConfig = ConfigLoader::builder()
+            .add_source(File::from_str(
+                "max_sync_wait_secs = 600\n[key_default_wait_secs]\nScT = 300\nGreedy = 9999\n[class_default_wait_secs]\nvision = 120\nnot_a_class = 5\n",
+                config::FileFormat::Toml,
+            ))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+        // Key names match case-insensitively and win over the class.
+        assert_eq!(
+            deferred.default_wait(Some("sct"), Some(ModelClass::Vision)),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            deferred.default_wait(Some("SCT"), None),
+            Some(Duration::from_secs(300))
+        );
+        // Clamped to the sync cap.
+        assert_eq!(
+            deferred.default_wait(Some("greedy"), None),
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(
+            deferred.default_wait(Some("other"), Some(ModelClass::Vision)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            deferred.default_wait(None, Some(ModelClass::Vision)),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            deferred.default_wait(Some("other"), Some(ModelClass::Fast)),
+            None
+        );
+        assert_eq!(deferred.default_wait(None, None), None);
+        assert_eq!(deferred.unknown_default_wait_classes(), vec!["not_a_class"]);
+        assert_eq!(
+            DeferredConfig::default().default_wait(Some("sct"), Some(ModelClass::Vision)),
+            None
+        );
     }
 
     #[test]

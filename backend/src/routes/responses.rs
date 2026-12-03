@@ -519,7 +519,12 @@ async fn create_response(
                 .request_scheduler
                 .defer(
                     &model,
-                    crate::gateway::deferred::max_wait_from_headers(&headers),
+                    crate::gateway::deferred::max_wait_for(
+                        &state.config,
+                        &headers,
+                        auth_user.api_key_name.as_deref(),
+                        &model,
+                    ),
                 )
                 .await;
             let scheduled = match state
@@ -661,7 +666,12 @@ async fn create_response(
                     .request_scheduler
                     .defer(
                         &model,
-                        crate::gateway::deferred::max_wait_from_headers(&headers),
+                        crate::gateway::deferred::max_wait_for(
+                            &state.config,
+                            &headers,
+                            auth_user.api_key_name.as_deref(),
+                            &model,
+                        ),
                     )
                     .await;
                 match state

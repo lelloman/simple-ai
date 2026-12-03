@@ -231,7 +231,12 @@ async fn run<Body: Serialize, Resp: DeserializeOwned>(
         .request_scheduler
         .defer(
             model,
-            crate::gateway::deferred::max_wait_from_headers(headers),
+            crate::gateway::deferred::max_wait_for(
+                &state.config,
+                headers,
+                auth_user.api_key_name.as_deref(),
+                model,
+            ),
         )
         .await;
     let result = state

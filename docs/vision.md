@@ -17,7 +17,10 @@ applied before anything else, so coordinates match the image as displayed.
 Usual inference credentials. Models are requested by id: a model listed under
 `[models].vision` is open to every caller; others need `model:specific`.
 `X-Simple-AI-Max-Wait` is honoured, like the other inference endpoints
-([deferred dispatch](deferred-dispatch.md)).
+([deferred dispatch](deferred-dispatch.md)). Vision models swap with the other
+models on a shared GPU, so the example config defers vision requests without
+the header by default (`[deferred.class_default_wait_secs] vision = 120`);
+send `X-Simple-AI-Max-Wait: 0` for an answer at once.
 
 ### `POST /v1/images/embeddings`
 
