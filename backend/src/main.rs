@@ -280,6 +280,29 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         config.audit.metadata_retention_days.clone(),
     );
 
+    let jobs = if config.jobs.enabled {
+        if !config.gateway.enabled {
+            return Err("[jobs] enabled requires [gateway] enabled".into());
+        }
+        if !deferred_enabled {
+            tracing::warn!(
+                "Async jobs enabled without [deferred]: tasks run as soon as they are claimed, without grouping by model"
+            );
+        }
+        let jobs = Arc::new(
+            simple_ai_backend::jobs::JobService::open(config.jobs.clone())
+                .map_err(|e| format!("cannot open job store: {e}"))?,
+        );
+        tracing::info!(
+            database = %config.jobs.database_path,
+            output_reserve_bytes = config.jobs.output_reserve_bytes,
+            "Async jobs enabled"
+        );
+        Some(jobs)
+    } else {
+        None
+    };
+
     let state = Arc::new(AppState {
         lan_local: Default::default(),
         config: config.clone(),
@@ -299,7 +322,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         batch_dispatcher,
         circuit_breaker,
         pressure: pressure.clone(),
+        jobs: jobs.clone(),
     });
+
+    if let Some(jobs) = jobs {
+        let state = state.clone();
+        let stop = workers_stop.clone();
+        lifecycle.service("job-executor", async move {
+            simple_ai_backend::jobs::executor::run(state, jobs, stop).await;
+            Ok::<(), std::io::Error>(())
+        })?;
+    }
 
     let cors = cors_policy();
 
@@ -343,6 +376,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Build /v1 routes, optionally with rate limiting
     let v1_routes = deferrable_routes
         .merge(simple_ai_backend::routes::decisions::router(state.clone()))
+        .merge(simple_ai_backend::routes::jobs::router(state.clone()))
         .merge(simple_ai_backend::routes::extract::router(state.clone()))
         .merge(simple_ai_backend::routes::language::router(state.clone()))
         .merge(simple_ai_backend::routes::models::router(state.clone()))

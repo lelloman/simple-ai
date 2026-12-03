@@ -297,13 +297,16 @@ max_accumulate_secs = 120
    chunk slot is freed when the stream starts; `/v1/decisions` and `/v1/ocr`
    do not take the header yet; Prometheus metrics are not added yet (the queue
    exposes `stats()` for a later admin panel).
-2. **Async jobs.** Job store, input area, `POST /v1/jobs`, `GET`/`DELETE`
-   jobs, executor, restart recovery, retries, quotas, expiry.
-   Tests: restart mid-job, quota 429, blob deduplication and cleanup, partial
-   failure.
-3. **Sessions and output area.** Session tokens, event log, HTTP poll and
-   long-poll, WebSocket with cursor resume, output area reservation and
-   FIFO/age eviction, per-user round-robin, admin UI panels, sleeping-host rule.
+2. **Async jobs.** Done; see [../async-jobs.md](../async-jobs.md). Job
+   store, input area, output area (2 GiB FIFO, 7 days), `POST`, `GET`, list
+   and `DELETE /v1/jobs`, executor through the deferred queue, restart
+   recovery, retries, quotas, expiry. Differences from the design above: the
+   output area moved here from phase 3 because results need a home; task types
+   are `ocr`, `embeddings` and `chat.completions` (others in phase 4); config
+   lives in its own `[jobs]` section; deadlines may exceed the sync 600 s cap.
+3. **Sessions.** Session tokens, event log, HTTP poll and long-poll,
+   WebSocket with cursor resume, per-user round-robin, admin UI panels,
+   sleeping-host rule.
    Tests: resume after disconnect from a cursor, eviction by size and by age
    emits `result_evicted`, token scoped to its own session only.
 4. **ScT task types.** Image embedding and face detection/recognition as sync

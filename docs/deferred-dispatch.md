@@ -27,6 +27,9 @@ curl "$SIMPLE_AI_URL/v1/embeddings" \
   `X-Simple-AI-Deadline` sent to the runner: both start when the request is
   dispatched.
 - Streaming chat works: the wait happens before the first byte.
+- A deferred `/v1/embeddings` request may load its model once released, as if
+  it had sent `allow_engine_swap: true`: the queue released it because the model
+  is loaded or enough work is waiting to justify loading it.
 
 Endpoints that honour the header: `/v1/chat/completions`, `/v1/responses`,
 `/v1/embeddings`, `/v1/summaries`, `/v1/extractions`, `/v1/translations`,
@@ -63,7 +66,8 @@ streaming responses the slot is freed when the stream starts, not when it ends.
   today's path, including wake-on-LAN and errors.
 - The decision is per gateway and does not know runner queue depth; it only
   knows which models are loaded.
-- Only sync requests. The async jobs API is phase 2.
+- Only sync requests here; for work that can wait longer, see
+  [async-jobs.md](async-jobs.md).
 
 ## Configuration
 

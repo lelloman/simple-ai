@@ -87,9 +87,22 @@ impl RouterResidency {
     }
 }
 
+/// Selector and group key for OCR, which is routed by capability, not model.
+pub const OCR_SELECTOR: &str = "capability:ocr";
+
 impl Residency for RouterResidency {
     fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
+            if selector == OCR_SELECTOR {
+                let offered = self.registry.operational().await.iter().any(|runner| {
+                    runner
+                        .status
+                        .capabilities
+                        .iter()
+                        .any(|c| c.capability == simple_ai_common::Capability::Ocr)
+                });
+                return offered.then(|| OCR_SELECTOR.to_string());
+            }
             self.router
                 .plan_request(selector)
                 .await
@@ -99,7 +112,17 @@ impl Residency for RouterResidency {
     }
 
     fn is_resident<'a>(&'a self, key: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { !self.registry.with_model(key).await.is_empty() })
+        Box::pin(async move {
+            if key == OCR_SELECTOR {
+                return self
+                    .registry
+                    .operational()
+                    .await
+                    .iter()
+                    .any(|runner| runner.has_ready_capability(simple_ai_common::Capability::Ocr));
+            }
+            !self.registry.with_model(key).await.is_empty()
+        })
     }
 
     fn subscribe(&self) -> Option<broadcast::Receiver<RunnerEvent>> {
@@ -255,6 +278,16 @@ impl DeferredQueue {
         if max_wait.is_zero() {
             return None;
         }
+        self.wait_until(selector, Instant::now() + max_wait).await
+    }
+
+    /// Like [`wait`](Self::wait) with an absolute deadline and no clamp; used
+    /// by async jobs, whose deadlines may exceed the sync maximum.
+    pub async fn wait_until(
+        self: &Arc<Self>,
+        selector: &str,
+        deadline: Instant,
+    ) -> Option<DeferredPermit> {
         let key = self.residency.resolve(selector).await?;
         let mut events = self.residency.subscribe();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -267,7 +300,7 @@ impl DeferredQueue {
                 id,
                 Waiter {
                     enqueued,
-                    deadline: enqueued + max_wait,
+                    deadline,
                     epoch,
                 },
             );
@@ -278,7 +311,11 @@ impl DeferredQueue {
             id,
             armed: true,
         };
-        tracing::debug!(model = %key, max_wait_secs = max_wait.as_secs(), "Deferred request queued");
+        tracing::debug!(
+            model = %key,
+            max_wait_secs = deadline.saturating_duration_since(enqueued).as_secs(),
+            "Deferred request queued"
+        );
 
         loop {
             let notified = self.notify.notified();

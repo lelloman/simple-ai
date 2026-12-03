@@ -5,6 +5,7 @@ pub mod cancellation;
 pub mod circuit_breaker;
 pub mod config;
 pub mod gateway;
+pub mod jobs;
 pub mod lan_local;
 pub mod llm;
 pub mod logging;
@@ -93,4 +94,6 @@ pub struct AppState {
     pub circuit_breaker: Arc<CircuitBreaker>,
     /// Advisory load levels per host and feature group.
     pub pressure: Arc<gateway::PressureTracker>,
+    /// Async jobs (`/v1/jobs`), when enabled.
+    pub jobs: Option<Arc<jobs::JobService>>,
 }
