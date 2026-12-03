@@ -99,6 +99,10 @@ pub struct JobsConfig {
     /// Tasks taken from the store at once (waiting or running).
     #[serde(default = "default_jobs_max_running")]
     pub max_running: usize,
+    /// Results up to this size are included in session events; larger ones
+    /// are fetched with `GET /v1/jobs/{id}`.
+    #[serde(default = "default_jobs_inline_result_bytes")]
+    pub inline_result_bytes: u64,
 }
 
 impl Default for JobsConfig {
@@ -120,6 +124,7 @@ impl Default for JobsConfig {
             max_queue_age_secs: default_jobs_max_queue_age_secs(),
             max_attempts: default_jobs_max_attempts(),
             max_running: default_jobs_max_running(),
+            inline_result_bytes: default_jobs_inline_result_bytes(),
         }
     }
 }
@@ -168,6 +173,9 @@ fn default_jobs_max_attempts() -> u32 {
 }
 fn default_jobs_max_running() -> usize {
     256
+}
+fn default_jobs_inline_result_bytes() -> u64 {
+    64 * 1024
 }
 
 /// Deferred dispatch: requests carrying `X-Simple-AI-Max-Wait` wait, grouped

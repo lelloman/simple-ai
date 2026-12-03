@@ -226,3 +226,5 @@ max_queue_age_secs = 86400
 max_attempts = 3
 # Tasks taken from the store at once (waiting in the deferred queue or running).
 max_running = 256
+# Results up to this size are included in session events.
+inline_result_bytes = 65536

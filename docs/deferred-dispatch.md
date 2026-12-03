@@ -61,9 +61,14 @@ streaming responses the slot is freed when the stream starts, not when it ends.
 
 ## Limits of phase 1
 
-- If the model cannot be planned when the request arrives (for example no
-  runner offering it is connected), the request is not deferred: it takes
-  today's path, including wake-on-LAN and errors.
+- If only a sleeping host can serve the model (wake-on-demand enabled and a
+  wakeable runner offers it), the request waits like one for a cold model:
+  the host is woken when its group is released (enough requests, oldest waited
+  `max_accumulate_secs`, or a deadline near), or sooner if another caller wakes
+  it and loads the model. Deferred work alone therefore does not wake a host
+  for every request.
+- If the model cannot be served at all (unknown, or nothing to wake), the
+  request is not deferred and gets the normal error at once.
 - The decision is per gateway and does not know runner queue depth; it only
   knows which models are loaded.
 - Only sync requests here; for work that can wait longer, see

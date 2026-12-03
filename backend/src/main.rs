@@ -249,10 +249,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         request_scheduler = request_scheduler.with_deferred(Arc::new(
             simple_ai_backend::gateway::DeferredQueue::new(
                 queue_config,
-                Box::new(simple_ai_backend::gateway::RouterResidency::new(
-                    inference_router.clone(),
-                    runner_registry.clone(),
-                )),
+                Box::new(
+                    simple_ai_backend::gateway::RouterResidency::new(
+                        inference_router.clone(),
+                        runner_registry.clone(),
+                    )
+                    .with_wake_service(wake_service.clone()),
+                ),
             ),
         ));
     }

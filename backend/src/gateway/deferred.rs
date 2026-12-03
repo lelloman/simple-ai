@@ -63,13 +63,25 @@ impl From<&crate::config::DeferredConfig> for DeferredQueueConfig {
     }
 }
 
+/// What a selector means for deferral right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// Plannable now; requests are grouped by this model key.
+    Key(String),
+    /// Only sleeping hosts can serve it. The request waits like a cold model
+    /// (grouped by selector), so deferred work alone wakes a host only when
+    /// enough of it is waiting or a deadline is near.
+    Asleep,
+    /// Cannot be served (unknown model, nothing to wake): not deferred, so the
+    /// normal path returns its error at once.
+    Unservable,
+}
+
 /// Where the queue learns model identity and residency. Production uses the
 /// router and registry; tests substitute a fake.
 pub trait Residency: Send + Sync {
-    /// Resolve a selector (`class:fast`, an alias, a model ID) to the model key
-    /// requests are grouped by. `None` means the request cannot be planned now;
-    /// it then skips deferral so today's error and wake paths apply.
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Option<String>>;
+    /// Resolve a selector (`class:fast`, an alias, a model ID).
+    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Resolution>;
     /// Whether `key` is loaded on a runner that may receive requests.
     fn is_resident<'a>(&'a self, key: &'a str) -> BoxFuture<'a, bool>;
     /// Runner state changes, used to re-check promptly when a model loads.
@@ -79,11 +91,36 @@ pub trait Residency: Send + Sync {
 pub struct RouterResidency {
     router: Arc<InferenceRouter>,
     registry: Arc<RunnerRegistry>,
+    wake: Option<Arc<crate::wol::WakeService>>,
 }
 
 impl RouterResidency {
     pub fn new(router: Arc<InferenceRouter>, registry: Arc<RunnerRegistry>) -> Self {
-        Self { router, registry }
+        Self {
+            router,
+            registry,
+            wake: None,
+        }
+    }
+
+    /// Let requests for models on sleeping hosts wait instead of waking the
+    /// host at once.
+    pub fn with_wake_service(mut self, wake: Arc<crate::wol::WakeService>) -> Self {
+        self.wake = Some(wake);
+        self
+    }
+
+    async fn asleep(&self, selector: &str) -> bool {
+        let Some(wake) = &self.wake else {
+            return false;
+        };
+        if !wake.is_enabled() {
+            return false;
+        }
+        let request = super::ModelRequest::parse(selector);
+        wake.find_wakeable_runners(Some(&request))
+            .await
+            .is_ok_and(|runners| !runners.is_empty())
     }
 }
 
@@ -91,7 +128,7 @@ impl RouterResidency {
 pub const OCR_SELECTOR: &str = "capability:ocr";
 
 impl Residency for RouterResidency {
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Option<String>> {
+    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Resolution> {
         Box::pin(async move {
             if selector == OCR_SELECTOR {
                 let offered = self.registry.operational().await.iter().any(|runner| {
@@ -101,13 +138,17 @@ impl Residency for RouterResidency {
                         .iter()
                         .any(|c| c.capability == simple_ai_common::Capability::Ocr)
                 });
-                return offered.then(|| OCR_SELECTOR.to_string());
+                return if offered {
+                    Resolution::Key(OCR_SELECTOR.to_string())
+                } else {
+                    Resolution::Unservable
+                };
             }
-            self.router
-                .plan_request(selector)
-                .await
-                .ok()
-                .map(|plan| plan.resolved_model)
+            match self.router.plan_request(selector).await {
+                Ok(plan) => Resolution::Key(plan.resolved_model),
+                Err(_) if self.asleep(selector).await => Resolution::Asleep,
+                Err(_) => Resolution::Unservable,
+            }
         })
     }
 
@@ -288,7 +329,13 @@ impl DeferredQueue {
         selector: &str,
         deadline: Instant,
     ) -> Option<DeferredPermit> {
-        let key = self.residency.resolve(selector).await?;
+        // A request for a sleeping host waits under its selector until a group
+        // rule releases it (which wakes the host) or the model shows up loaded.
+        let (key, asleep) = match self.residency.resolve(selector).await {
+            Resolution::Key(key) => (key, false),
+            Resolution::Asleep => (format!("asleep:{selector}"), true),
+            Resolution::Unservable => return None,
+        };
         let mut events = self.residency.subscribe();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let enqueued = Instant::now();
@@ -322,7 +369,14 @@ impl DeferredQueue {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let resident = self.residency.is_resident(&key).await;
+            let resident = if asleep {
+                match self.residency.resolve(selector).await {
+                    Resolution::Key(model) => self.residency.is_resident(&model).await,
+                    _ => false,
+                }
+            } else {
+                self.residency.is_resident(&key).await
+            };
             let next_timer = {
                 let mut groups = self.lock();
                 let now = Instant::now();
@@ -457,12 +511,19 @@ mod tests {
     #[derive(Default)]
     struct FakeResidency {
         resident: StdMutex<HashSet<String>>,
+        asleep: StdMutex<HashSet<String>>,
         unresolvable: bool,
     }
 
     impl Residency for Arc<FakeResidency> {
-        fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Option<String>> {
-            let resolved = (!self.unresolvable).then(|| selector.to_string());
+        fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, Resolution> {
+            let resolved = if self.unresolvable {
+                Resolution::Unservable
+            } else if self.asleep.lock().unwrap().contains(selector) {
+                Resolution::Asleep
+            } else {
+                Resolution::Key(selector.to_string())
+            };
             Box::pin(async move { resolved })
         }
         fn is_resident<'a>(&'a self, key: &'a str) -> BoxFuture<'a, bool> {
@@ -677,6 +738,38 @@ mod tests {
         settle().await;
         assert!(early.await.unwrap().is_some());
         assert!(late.await.unwrap().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_host_request_waits_for_group_rule_instead_of_waking_at_once() {
+        let residency = Arc::new(FakeResidency::default());
+        residency.asleep.lock().unwrap().insert("m".into());
+        let q = queue(&residency, config());
+        let start = Instant::now();
+        // Alone, it waits out max_accumulate (120 s) before being released to wake the host.
+        assert!(q.wait("m", Some(Duration::from_secs(600))).await.is_some());
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_host_request_goes_when_model_appears_loaded() {
+        let residency = Arc::new(FakeResidency::default());
+        residency.asleep.lock().unwrap().insert("m".into());
+        let q = queue(&residency, config());
+        let waiter = tokio::spawn({
+            let q = q.clone();
+            async move { q.wait("m", Some(Duration::from_secs(600))).await }
+        });
+        settle().await;
+        assert_eq!(q.stats()[0].model, "asleep:m");
+        tokio::time::advance(Duration::from_secs(5)).await;
+        settle().await;
+        assert!(!waiter.is_finished());
+        // Another caller woke the host and loaded the model.
+        residency.asleep.lock().unwrap().clear();
+        residency.resident.lock().unwrap().insert("m".into());
+        tokio::time::advance(RECHECK_INTERVAL).await;
+        assert!(waiter.await.unwrap().is_some());
     }
 
     #[test]
