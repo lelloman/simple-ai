@@ -463,6 +463,24 @@ pub fn max_wait_from_headers(headers: &HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+/// How long a sync request may wait in the deferred queue: its
+/// `X-Simple-AI-Max-Wait` header (already validated and clamped by
+/// [`max_wait_middleware`]; `0` opts out), else the operator's default for its
+/// API key, else for its model class (`[deferred]` `key_default_wait_secs`,
+/// `class_default_wait_secs`). `None` runs it at once.
+pub fn max_wait_for(
+    config: &crate::config::Config,
+    headers: &HeaderMap,
+    api_key_name: Option<&str>,
+    model: &str,
+) -> Option<Duration> {
+    if headers.contains_key(MAX_WAIT_HEADER) {
+        return max_wait_from_headers(headers);
+    }
+    let class = super::ModelRequest::parse(model).effective_class(&config.models);
+    config.deferred.default_wait(api_key_name, class)
+}
+
 /// Middleware state: the clamp applied to `X-Simple-AI-Max-Wait`, or `None`
 /// when deferral is disabled.
 #[derive(Debug, Clone, Copy)]
@@ -770,6 +788,54 @@ mod tests {
         residency.resident.lock().unwrap().insert("m".into());
         tokio::time::advance(RECHECK_INTERVAL).await;
         assert!(waiter.await.unwrap().is_some());
+    }
+
+    #[test]
+    fn max_wait_for_prefers_header_then_key_then_class() {
+        let mut config = crate::test_util::test_config();
+        config.models.vision = vec!["siglip2-base".into()];
+        config.deferred.max_sync_wait_secs = 600;
+        config
+            .deferred
+            .key_default_wait_secs
+            .insert("sct".into(), 300);
+        config
+            .deferred
+            .class_default_wait_secs
+            .insert("vision".into(), 120);
+        let secs = |s| Some(Duration::from_secs(s));
+        let none = HeaderMap::new();
+
+        // No header: the key's default, else the model class's.
+        assert_eq!(
+            max_wait_for(&config, &none, Some("ScT"), "llama3"),
+            secs(300)
+        );
+        assert_eq!(
+            max_wait_for(&config, &none, Some("ScT"), "siglip2-base"),
+            secs(300)
+        );
+        assert_eq!(
+            max_wait_for(&config, &none, Some("other"), "SIGLIP2-BASE"),
+            secs(120)
+        );
+        assert_eq!(
+            max_wait_for(&config, &none, None, "class:vision"),
+            secs(120)
+        );
+        // Unlisted key, unlisted class: unchanged behaviour, never deferred.
+        assert_eq!(max_wait_for(&config, &none, Some("other"), "llama3"), None);
+        assert_eq!(max_wait_for(&config, &none, None, "class:fast"), None);
+
+        // A header always wins; 0 opts out of any default.
+        let mut headers = HeaderMap::new();
+        headers.insert(MAX_WAIT_HEADER, HeaderValue::from_static("0"));
+        assert_eq!(
+            max_wait_for(&config, &headers, Some("ScT"), "siglip2-base"),
+            secs(0)
+        );
+        headers.insert(MAX_WAIT_HEADER, HeaderValue::from_static("30"));
+        assert_eq!(max_wait_for(&config, &headers, None, "llama3"), secs(30));
     }
 
     #[test]

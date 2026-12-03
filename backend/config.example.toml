@@ -208,6 +208,17 @@ max_accumulate_secs = 120
 # deadline, so the load fits inside the wait it allowed.
 cold_start_secs = 60
 
+# Default waits for requests that send no X-Simple-AI-Max-Wait, so bulk clients
+# are batched without changing their code. The header always wins (0 opts out);
+# a key's default beats its model class's. Unlisted keys and classes run at once.
+# Keep a default above cold_start_secs, or it has no effect, and below the
+# client's HTTP timeout.
+[deferred.key_default_wait_secs]   # by API key name, case-insensitive
+# ScT = 300
+
+[deferred.class_default_wait_secs] # by model class
+vision = 120                       # new endpoints: no interactive callers to slow
+
 [jobs]
 # Async jobs API (/v1/jobs): submit a file plus tasks (ocr, embeddings,
 # chat.completions), poll for results. Tasks wait in the deferred queue, so
