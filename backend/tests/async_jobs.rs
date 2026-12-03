@@ -166,6 +166,24 @@ async fn start() -> Harness {
             }),
         )
         .route(
+            "/v1/translations",
+            post(|| async {
+                Json(serde_json::json!({
+                    "data": [{"index": 0, "translation": "hello"}],
+                    "model": "model-a"
+                }))
+            }),
+        )
+        .route(
+            "/v1/audio/embeddings",
+            post(|| async {
+                Json(serde_json::json!({
+                    "object": "audio.embedding", "model": "model-a", "namespace": "test.v1",
+                    "embedding": [1.0, 0.0], "dim": 2, "dtype": "float32"
+                }))
+            }),
+        )
+        .route(
             "/v1/chat/completions",
             post(|| async {
                 (
@@ -391,6 +409,23 @@ async fn invalid_specs_are_rejected() {
             "duplicate task id",
         ),
         (serde_json::json!({"tasks": []}), None, "at least one task"),
+        (
+            serde_json::json!({"tasks": [{"type": "translations", "body": {
+                "model": "class:fast", "input": ["ciao"], "target": "en"}}]}),
+            None,
+            "requires class:translate",
+        ),
+        (
+            serde_json::json!({"tasks": [{"type": "summaries"}]}),
+            None,
+            "needs a body",
+        ),
+        (
+            serde_json::json!({"tasks": [{"type": "audio.embeddings",
+                "options": {"model": "model-a", "namespace": "test.v1"}}]}),
+            None,
+            "needs a file",
+        ),
     ] {
         let response = submit(&h, spec.clone(), file).await;
         assert_eq!(response.status(), 400, "{spec}");
@@ -634,5 +669,31 @@ async fn websocket_rejects_a_wrong_token() {
     let reply = ws.next().await.unwrap().unwrap();
     let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
     assert_eq!(reply["type"], "auth_error");
+    h.stop.request();
+}
+
+#[tokio::test]
+async fn translation_and_audio_embedding_tasks_run() {
+    let h = start().await;
+    let response = submit(
+        &h,
+        serde_json::json!({"tasks": [
+            {"id": "tr", "type": "translations",
+             "body": {"model": "model-a", "input": ["ciao"], "target": "en"}},
+            {"id": "audio", "type": "audio.embeddings",
+             "options": {"model": "model-a", "namespace": "test.v1"}}
+        ]}),
+        Some(b"fake-audio"),
+    )
+    .await;
+    assert_eq!(response.status(), 202);
+    let id = response.json::<serde_json::Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let job = wait_finished(&h, &id).await;
+    assert_eq!(job["status"], "completed", "{job}");
+    assert_eq!(job["tasks"][0]["result"]["data"][0]["translation"], "hello");
+    assert_eq!(job["tasks"][1]["result"]["dim"], 2);
     h.stop.request();
 }

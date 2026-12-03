@@ -311,8 +311,11 @@ max_accumulate_secs = 120
    sleeping host offers wait as a group instead of waking the host at once).
    Difference: fairness is applied when tasks are taken from the store, not
    inside a deferred queue group.
-4. **ScT task types.** Image embedding and face detection/recognition as sync
-   endpoints first, then as job task types (separate capability work).
+4. **More task types.** Done for every existing endpoint: `translations`,
+   `summaries`, `classifications`, `extractions` and `audio.embeddings` join
+   `ocr`, `embeddings` and `chat.completions`. Still open: ScT's image
+   embedding and face detection/recognition, which need runner engines and
+   sync endpoints first (separate capability work).
 5. **Later, if needed.** Runner-side priority in the engine-swap queue, so the
    runner can tell deferred work from interactive work; inputs by URL;
    learned cold-start estimates.

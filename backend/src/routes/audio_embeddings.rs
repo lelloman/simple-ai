@@ -24,7 +24,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-fn can_request_audio_embedding_model(
+pub(crate) fn can_request_audio_embedding_model(
     roles: &[String],
     model_request: &ModelRequest,
     model: &str,

@@ -179,6 +179,47 @@ async fn execute(
         TaskKind::Ocr => run_ocr(state, jobs, task).await,
         TaskKind::Embeddings => run_embeddings(state, task, &req_log.id).await,
         TaskKind::ChatCompletions => run_chat(state, task, &req_log.id).await,
+        TaskKind::Translations => {
+            let request = parse(task)?;
+            let model = ModelRequest::parse(&task.selector);
+            scheduled(
+                state
+                    .request_scheduler
+                    .translation(&req_log.id, &task.selector, &model, &request)
+                    .await,
+            )
+        }
+        TaskKind::Summaries => {
+            let request = parse(task)?;
+            let model = ModelRequest::parse(&task.selector);
+            scheduled(
+                state
+                    .request_scheduler
+                    .summarize(&req_log.id, &task.selector, &model, &request)
+                    .await,
+            )
+        }
+        TaskKind::Classifications => {
+            let request = parse(task)?;
+            let model = ModelRequest::parse(&task.selector);
+            scheduled(
+                state
+                    .request_scheduler
+                    .classification(&req_log.id, &task.selector, &model, &request)
+                    .await,
+            )
+        }
+        TaskKind::Extractions => {
+            let request = parse(task)?;
+            let model = ModelRequest::parse(&task.selector);
+            scheduled(
+                state
+                    .request_scheduler
+                    .extraction(&req_log.id, &task.selector, &model, &request)
+                    .await,
+            )
+        }
+        TaskKind::AudioEmbeddings => run_audio_embeddings(state, jobs, task, &req_log.id).await,
     };
 
     let mut resp_log = Response::new(
@@ -199,6 +240,56 @@ async fn execute(
     outcome.map(|executed| executed.body)
 }
 
+fn parse<T: serde::de::DeserializeOwned>(task: &ClaimedTask) -> Result<T, TaskFailure> {
+    serde_json::from_str(&task.request)
+        .map_err(|e| TaskFailure::permanent(format!("invalid {} request: {e}", task.kind)))
+}
+
+fn scheduled<T: serde::Serialize>(
+    result: Result<crate::gateway::ScheduledResponse<T>, SchedulerError>,
+) -> Result<Executed, TaskFailure> {
+    let scheduled = result.map_err(TaskFailure::from_scheduler)?;
+    Ok(Executed {
+        body: serialize(&scheduled.response)?,
+        runner_id: scheduled.runner_id,
+    })
+}
+
+async fn read_job_input(jobs: &JobService, task: &ClaimedTask) -> Result<Vec<u8>, TaskFailure> {
+    let sha = task
+        .input_sha
+        .as_deref()
+        .ok_or_else(|| TaskFailure::permanent(format!("{} needs an input file", task.kind)))?;
+    jobs.read_input(sha)
+        .await
+        .map_err(|e| TaskFailure::permanent(format!("job input unavailable: {e}")))
+}
+
+async fn run_audio_embeddings(
+    state: &AppState,
+    jobs: &JobService,
+    task: &ClaimedTask,
+    log_id: &str,
+) -> Result<Executed, TaskFailure> {
+    let bytes = read_job_input(jobs, task).await?;
+    let model = ModelRequest::parse(&task.selector);
+    scheduled(
+        state
+            .request_scheduler
+            .audio_embedding(
+                log_id,
+                &task.selector,
+                &model,
+                task.input_name
+                    .clone()
+                    .unwrap_or_else(|| "upload.bin".to_string()),
+                bytes,
+                task.request.clone(),
+            )
+            .await,
+    )
+}
+
 fn serialize<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, TaskFailure> {
     serde_json::to_vec(value).map_err(|e| TaskFailure::permanent(e.to_string()))
 }
@@ -208,14 +299,7 @@ async fn run_ocr(
     jobs: &JobService,
     task: &ClaimedTask,
 ) -> Result<Executed, TaskFailure> {
-    let sha = task
-        .input_sha
-        .as_deref()
-        .ok_or_else(|| TaskFailure::permanent("ocr needs an input file"))?;
-    let bytes = jobs
-        .read_input(sha)
-        .await
-        .map_err(|e| TaskFailure::permanent(format!("job input unavailable: {e}")))?;
+    let bytes = read_job_input(jobs, task).await?;
     // Validated at submission; re-checked so a bad row fails instead of looping.
     serde_json::from_str::<OcrOptions>(&task.request)
         .map_err(|e| TaskFailure::permanent(format!("invalid ocr options: {e}")))?;
