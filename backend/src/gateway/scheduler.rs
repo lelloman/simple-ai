@@ -119,6 +119,20 @@ impl RequestScheduler {
         }
     }
 
+    /// Wait until `selector` is cheap to run or `deadline` is near, without
+    /// the sync clamp. Used by async jobs. Returns at once when deferral is
+    /// disabled.
+    pub async fn defer_until(
+        &self,
+        selector: &str,
+        deadline: tokio::time::Instant,
+    ) -> Option<super::DeferredPermit> {
+        match &self.deferred {
+            Some(queue) => queue.wait_until(selector, deadline).await,
+            None => None,
+        }
+    }
+
     pub async fn chat_completion(
         &self,
         request_id: &str,

@@ -54,6 +54,7 @@ async fn create_test_state(
         pressure: Default::default(),
         audit: Default::default(),
         deferred: Default::default(),
+        jobs: Default::default(),
     };
 
     let mock_server = MockServer::start().await;
@@ -149,6 +150,7 @@ async fn create_test_state(
             Default::default(),
             Default::default(),
         )),
+        jobs: None,
     }))
 }
 

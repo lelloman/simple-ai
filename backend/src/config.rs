@@ -45,6 +45,129 @@ pub struct Config {
     /// Deferred dispatch for requests that may wait (`X-Simple-AI-Max-Wait`).
     #[serde(default)]
     pub deferred: DeferredConfig,
+    /// Async jobs API (`/v1/jobs`).
+    #[serde(default)]
+    pub jobs: JobsConfig,
+}
+
+/// Async jobs: submit input plus tasks, fetch results later. Tasks wait in
+/// the deferred queue (when `[deferred]` is enabled) so work for one model runs
+/// together. Requires gateway mode.
+#[derive(Debug, Clone, Deserialize)]
+pub struct JobsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// SQLite file holding jobs and tasks (separate from the audit database).
+    #[serde(default = "default_jobs_database_path")]
+    pub database_path: String,
+    /// Pending input files, content-addressed; deleted once their tasks finish.
+    #[serde(default = "default_jobs_input_dir")]
+    pub input_dir: String,
+    /// Results; a FIFO bounded by `output_reserve_bytes` and `output_max_age_secs`.
+    #[serde(default = "default_jobs_output_dir")]
+    pub output_dir: String,
+    /// Total size of pending inputs; new jobs get 503 above it.
+    #[serde(default = "default_jobs_input_max_bytes")]
+    pub input_max_bytes: u64,
+    /// Largest upload accepted for one job.
+    #[serde(default = "default_jobs_max_job_bytes")]
+    pub max_job_bytes: u64,
+    #[serde(default = "default_jobs_max_tasks_per_job")]
+    pub max_tasks_per_job: usize,
+    /// Per-user limits on pending work; new jobs get 429 above them.
+    #[serde(default = "default_jobs_user_max_queued_bytes")]
+    pub user_max_queued_bytes: u64,
+    #[serde(default = "default_jobs_user_max_queued_tasks")]
+    pub user_max_queued_tasks: u64,
+    /// Disk reserved for results; oldest results are evicted beyond it.
+    #[serde(default = "default_jobs_output_reserve_bytes")]
+    pub output_reserve_bytes: u64,
+    /// Results, and finished jobs, are removed after this long.
+    #[serde(default = "default_jobs_output_max_age_secs")]
+    pub output_max_age_secs: u64,
+    /// Deadline used when a job does not give one.
+    #[serde(default = "default_jobs_default_deadline_secs")]
+    pub default_deadline_secs: u64,
+    #[serde(default = "default_jobs_max_deadline_secs")]
+    pub max_deadline_secs: u64,
+    /// Tasks still queued this long after submission expire.
+    #[serde(default = "default_jobs_max_queue_age_secs")]
+    pub max_queue_age_secs: u64,
+    /// Attempts per task before it fails; client errors fail at once.
+    #[serde(default = "default_jobs_max_attempts")]
+    pub max_attempts: u32,
+    /// Tasks taken from the store at once (waiting or running).
+    #[serde(default = "default_jobs_max_running")]
+    pub max_running: usize,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            database_path: default_jobs_database_path(),
+            input_dir: default_jobs_input_dir(),
+            output_dir: default_jobs_output_dir(),
+            input_max_bytes: default_jobs_input_max_bytes(),
+            max_job_bytes: default_jobs_max_job_bytes(),
+            max_tasks_per_job: default_jobs_max_tasks_per_job(),
+            user_max_queued_bytes: default_jobs_user_max_queued_bytes(),
+            user_max_queued_tasks: default_jobs_user_max_queued_tasks(),
+            output_reserve_bytes: default_jobs_output_reserve_bytes(),
+            output_max_age_secs: default_jobs_output_max_age_secs(),
+            default_deadline_secs: default_jobs_default_deadline_secs(),
+            max_deadline_secs: default_jobs_max_deadline_secs(),
+            max_queue_age_secs: default_jobs_max_queue_age_secs(),
+            max_attempts: default_jobs_max_attempts(),
+            max_running: default_jobs_max_running(),
+        }
+    }
+}
+
+fn default_jobs_database_path() -> String {
+    "./data/jobs.db".into()
+}
+fn default_jobs_input_dir() -> String {
+    "./data/jobs/input".into()
+}
+fn default_jobs_output_dir() -> String {
+    "./data/jobs/output".into()
+}
+fn default_jobs_input_max_bytes() -> u64 {
+    100 * 1024 * 1024 * 1024
+}
+fn default_jobs_max_job_bytes() -> u64 {
+    25 * 1024 * 1024
+}
+fn default_jobs_max_tasks_per_job() -> usize {
+    16
+}
+fn default_jobs_user_max_queued_bytes() -> u64 {
+    20 * 1024 * 1024 * 1024
+}
+fn default_jobs_user_max_queued_tasks() -> u64 {
+    100_000
+}
+fn default_jobs_output_reserve_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+fn default_jobs_output_max_age_secs() -> u64 {
+    7 * 24 * 3600
+}
+fn default_jobs_default_deadline_secs() -> u64 {
+    3600
+}
+fn default_jobs_max_deadline_secs() -> u64 {
+    24 * 3600
+}
+fn default_jobs_max_queue_age_secs() -> u64 {
+    24 * 3600
+}
+fn default_jobs_max_attempts() -> u32 {
+    3
+}
+fn default_jobs_max_running() -> usize {
+    256
 }
 
 /// Deferred dispatch: requests carrying `X-Simple-AI-Max-Wait` wait, grouped

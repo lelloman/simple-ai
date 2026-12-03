@@ -54,6 +54,7 @@ pub fn test_config() -> Config {
         pressure: Default::default(),
         audit: Default::default(),
         deferred: Default::default(),
+        jobs: Default::default(),
     }
 }
 
@@ -117,6 +118,7 @@ pub async fn create_test_state_with_config(config: Config) -> AppState {
             Default::default(),
             Default::default(),
         )),
+        jobs: None,
     }
 }
 

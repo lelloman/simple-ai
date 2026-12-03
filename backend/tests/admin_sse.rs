@@ -57,6 +57,7 @@ async fn create_test_state() -> Result<Arc<AppState>, AuthError> {
         pressure: Default::default(),
         audit: Default::default(),
         deferred: Default::default(),
+        jobs: Default::default(),
     };
 
     let mock_server = MockServer::start().await;
@@ -156,6 +157,7 @@ async fn create_test_state() -> Result<Arc<AppState>, AuthError> {
             Default::default(),
             Default::default(),
         )),
+        jobs: None,
     }))
 }
 

@@ -270,3 +270,12 @@ nearly over, so interleaved work for different models causes fewer model swaps.
 Responses echo `X-Simple-AI-Max-Wait-Applied`. Requests without the header are
 unchanged. Off by default (`[deferred] enabled`); see
 [docs/deferred-dispatch.md](../docs/deferred-dispatch.md).
+
+### Async jobs (`/v1/jobs`)
+
+Submit a file plus a list of tasks (`ocr`, `embeddings`, `chat.completions`)
+with `POST /v1/jobs`, get a job ID back immediately, and poll
+`GET /v1/jobs/{id}` for results. Tasks wait in the deferred queue so work for
+the same model runs together. Inputs are stored once and deleted when done;
+results are kept in a 2 GiB output area for up to 7 days. Off by default
+(`[jobs] enabled`); see [docs/async-jobs.md](../docs/async-jobs.md).

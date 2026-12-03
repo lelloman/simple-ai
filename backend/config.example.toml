@@ -200,3 +200,29 @@ max_accumulate_secs = 120
 # Estimated model load time: a request is released this long before its
 # deadline, so the load fits inside the wait it allowed.
 cold_start_secs = 60
+
+[jobs]
+# Async jobs API (/v1/jobs): submit a file plus tasks (ocr, embeddings,
+# chat.completions), poll for results. Tasks wait in the deferred queue, so
+# enable [deferred] as well. Requires gateway mode. See docs/async-jobs.md.
+enabled = false
+database_path = "./data/jobs.db"
+# Pending inputs, deleted once their tasks finish. Never evicted: new jobs get
+# 503 above input_max_bytes and 429 above the per-user limits.
+input_dir = "./data/jobs/input"
+input_max_bytes = 107374182400       # 100 GiB
+max_job_bytes = 26214400             # 25 MiB per upload
+max_tasks_per_job = 16
+user_max_queued_bytes = 21474836480  # 20 GiB
+user_max_queued_tasks = 100000
+# Results: oldest evicted beyond the reservation, all removed after max age.
+output_dir = "./data/jobs/output"
+output_reserve_bytes = 2147483648    # 2 GiB
+output_max_age_secs = 604800         # 7 days
+default_deadline_secs = 3600
+max_deadline_secs = 86400
+# Tasks not started this long after submission expire.
+max_queue_age_secs = 86400
+max_attempts = 3
+# Tasks taken from the store at once (waiting in the deferred queue or running).
+max_running = 256

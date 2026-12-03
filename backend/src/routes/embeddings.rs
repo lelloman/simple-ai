@@ -36,7 +36,7 @@ pub enum EmbeddingInput {
 }
 
 impl EmbeddingInput {
-    fn into_vec(self) -> Vec<String> {
+    pub(crate) fn into_vec(self) -> Vec<String> {
         match self {
             EmbeddingInput::Single(s) => vec![s],
             EmbeddingInput::Multiple(v) => v,
@@ -71,7 +71,7 @@ async fn create_embeddings(
     State(state): State<Arc<AppState>>,
     connect_info: Result<ConnectInfo<SocketAddr>, simple_server::extract::RejectionResponse>,
     headers: HeaderMap,
-    Json(request): Json<EmbeddingRequest>,
+    Json(mut request): Json<EmbeddingRequest>,
 ) -> Result<(HeaderMap, Json<EmbeddingResponse>), (StatusCode, String)> {
     let start = Instant::now();
 
@@ -140,6 +140,11 @@ async fn create_embeddings(
                 crate::gateway::deferred::max_wait_from_headers(&headers),
             )
             .await;
+        if _deferred.is_some() {
+            // The deferred queue released this request because its model is
+            // loaded or enough work is waiting to justify loading it.
+            request.allow_engine_swap = true;
+        }
         match state
             .request_scheduler
             .embeddings(&req_log.id, &model, &model_request, &request)
