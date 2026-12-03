@@ -767,6 +767,25 @@ async fn api_model_speeds(State(state): State<Arc<AppState>>) -> Json<ModelSpeed
     Json(ModelSpeedsApiResponse { metrics, total })
 }
 
+/// GET /admin/api/deferred: deferred queue groups and async job storage.
+/// Each part is null when its feature is disabled.
+async fn api_deferred(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let queue = state
+        .request_scheduler
+        .deferred_queue()
+        .map(|queue| queue.stats());
+    let jobs = match &state.jobs {
+        Some(jobs) => Some(
+            jobs.overview()
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        ),
+        None => None,
+    };
+    Ok(Json(serde_json::json!({ "queue": queue, "jobs": jobs })))
+}
+
 // ========== API Key Endpoints ==========
 
 /// Response for /admin/api/keys endpoint.
@@ -1749,6 +1768,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/requests/{id}", get(api_request_detail))
         .route("/api/requests/{id}/cancel", post(api_request_cancel))
         .route("/api/model-speeds", get(api_model_speeds))
+        .route("/api/deferred", get(api_deferred))
         .route("/metrics", get(prometheus_metrics))
         .route("/api/keys", get(api_keys_list).post(api_keys_create))
         .route("/api/keys/{id}/secret", get(api_key_secret))

@@ -304,11 +304,13 @@ max_accumulate_secs = 120
    output area moved here from phase 3 because results need a home; task types
    are `ocr`, `embeddings` and `chat.completions` (others in phase 4); config
    lives in its own `[jobs]` section; deadlines may exceed the sync 600 s cap.
-3. **Sessions.** Session tokens, event log, HTTP poll and long-poll,
-   WebSocket with cursor resume, per-user round-robin, admin UI panels,
-   sleeping-host rule.
-   Tests: resume after disconnect from a cursor, eviction by size and by age
-   emits `result_evicted`, token scoped to its own session only.
+3. **Sessions.** Done; see [../async-jobs.md](../async-jobs.md). Session
+   tokens (hash stored), event log with sequence numbers, HTTP poll and
+   long-poll, WebSocket with cursor resume, round-robin claiming across users,
+   admin panel, and the sleeping-host rule (requests for a model only a
+   sleeping host offers wait as a group instead of waking the host at once).
+   Difference: fairness is applied when tasks are taken from the store, not
+   inside a deferred queue group.
 4. **ScT task types.** Image embedding and face detection/recognition as sync
    endpoints first, then as job task types (separate capability work).
 5. **Later, if needed.** Runner-side priority in the engine-swap queue, so the

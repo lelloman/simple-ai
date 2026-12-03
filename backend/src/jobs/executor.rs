@@ -139,25 +139,13 @@ async fn run_task(state: &AppState, jobs: &JobService, task: ClaimedTask) {
     let recorded = match outcome {
         Ok(result) => jobs.store_result(&task, &result).await,
         Err(failure) => {
-            let store = jobs.store();
-            let recorded = if failure.retryable && task.attempts < jobs.config().max_attempts {
-                let next = now_ms() + retry_delay(task.attempts).as_millis() as i64;
-                tracing::info!(
-                    job_id = %task.job_id, task_id = %task.task_id, attempts = task.attempts,
-                    error = %failure.message, "Job task will retry"
-                );
-                store.retry_later(&task.job_id, &task.task_id, next, &failure.message)
-            } else {
-                tracing::info!(
-                    job_id = %task.job_id, task_id = %task.task_id, attempts = task.attempts,
-                    error = %failure.message, "Job task failed"
-                );
-                store.fail(&task.job_id, &task.task_id, &failure.message, now_ms())
-            };
-            match recorded {
-                Ok(()) => jobs.finish_if_done(&task.job_id).await,
-                Err(error) => Err(error.into()),
-            }
+            let retry_at = (failure.retryable && task.attempts < jobs.config().max_attempts)
+                .then(|| now_ms() + retry_delay(task.attempts).as_millis() as i64);
+            tracing::info!(
+                job_id = %task.job_id, task_id = %task.task_id, attempts = task.attempts,
+                will_retry = retry_at.is_some(), error = %failure.message, "Job task failed"
+            );
+            jobs.record_failure(&task, &failure.message, retry_at).await
         }
     };
     if let Err(error) = recorded {

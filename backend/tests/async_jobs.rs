@@ -399,3 +399,240 @@ async fn invalid_specs_are_rejected() {
     }
     h.stop.request();
 }
+
+async fn next_json<S, E>(ws: &mut S) -> serde_json::Value
+where
+    S: futures_util::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, E>> + Unpin,
+    E: std::fmt::Debug,
+{
+    use futures_util::StreamExt;
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("websocket message")
+            .unwrap()
+            .unwrap();
+        if message.is_text() {
+            return serde_json::from_str(message.to_text().unwrap()).unwrap();
+        }
+    }
+}
+
+async fn submit_in_session(h: &Harness, spec: serde_json::Value, token: &str) -> reqwest::Response {
+    let form = reqwest::multipart::Form::new()
+        .text("spec", spec.to_string())
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(&b"img"[..]).file_name("p.png"),
+        );
+    reqwest::Client::new()
+        .post(format!("{}/jobs", h.base))
+        .bearer_auth(&h.key)
+        .header("x-simple-ai-session", token)
+        .multipart(form)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn ocr_embed_spec(file: &str) -> serde_json::Value {
+    serde_json::json!({
+        "metadata": {"file": file},
+        "tasks": [
+            {"id": "ocr", "type": "ocr"},
+            {"id": "embed", "type": "embeddings",
+             "body": {"model": "model-a", "input": "caption"}}
+        ]
+    })
+}
+
+#[tokio::test]
+async fn session_collects_jobs_and_streams_events_over_http_and_websocket() {
+    use futures_util::SinkExt;
+    let h = start().await;
+    let client = reqwest::Client::new();
+
+    let first: serde_json::Value = submit(&h, ocr_embed_spec("a"), Some(b"img-a"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let token = first["session_token"].as_str().unwrap().to_string();
+    let session_id = first["session_id"].as_str().unwrap().to_string();
+    assert!(token.starts_with("sat_"));
+
+    let second = submit_in_session(&h, ocr_embed_spec("b"), &token).await;
+    assert_eq!(second.status(), 202);
+    let second: serde_json::Value = second.json().await.unwrap();
+    assert_eq!(second["session_id"], session_id.as_str());
+    assert!(second.get("session_token").is_none());
+    assert_eq!(
+        submit_in_session(&h, ocr_embed_spec("c"), "sat_bogus")
+            .await
+            .status(),
+        400
+    );
+
+    // Long-poll with the token alone until both jobs have finished.
+    let mut events: Vec<serde_json::Value> = Vec::new();
+    let mut after = 0;
+    let started = std::time::Instant::now();
+    while events
+        .iter()
+        .filter(|e| e["type"] == "job_finished")
+        .count()
+        < 2
+    {
+        assert!(started.elapsed() < Duration::from_secs(10), "{events:?}");
+        let page: serde_json::Value = client
+            .get(format!(
+                "{}/sessions/{session_id}/events?after={after}&wait=5",
+                h.base
+            ))
+            .header("x-simple-ai-session", &token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        after = page["last_seq"].as_i64().unwrap();
+        events.extend(page["data"].as_array().unwrap().iter().cloned());
+    }
+    let seqs: Vec<i64> = events.iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+    assert_eq!(seqs, (1..=seqs.len() as i64).collect::<Vec<_>>());
+    let ocr_done = events
+        .iter()
+        .find(|e| e["type"] == "task_completed" && e["task_id"] == "ocr")
+        .unwrap();
+    assert_eq!(ocr_done["result"]["text"], "hello");
+    assert!(ocr_done["metadata"]["file"].is_string());
+    assert!(events
+        .iter()
+        .filter(|e| e["type"] == "job_finished")
+        .all(|e| e["status"] == "completed"));
+
+    // The token reads jobs and the session it covers, nothing else.
+    let job_id = first["id"].as_str().unwrap();
+    let by_token = client
+        .get(format!("{}/jobs/{job_id}", h.base))
+        .header("x-simple-ai-session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(by_token.status(), 200);
+    let summary: serde_json::Value = client
+        .get(format!("{}/sessions/{session_id}", h.base))
+        .header("x-simple-ai-session", &token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(summary["jobs"], 2);
+    assert_eq!(summary["tasks"]["completed"], 4);
+    assert_eq!(summary["last_seq"], after);
+    let other_session = client
+        .get(format!("{}/sessions/ses_other", h.base))
+        .header("x-simple-ai-session", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_session.status(), 404);
+    let stranger = client
+        .get(format!("{}/sessions/{session_id}", h.base))
+        .bearer_auth(&h.other_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stranger.status(), 404);
+    let owner = client
+        .get(format!("{}/sessions/{session_id}", h.base))
+        .bearer_auth(&h.key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner.status(), 200);
+
+    // WebSocket: authenticate with the token message, replay from a cursor.
+    let ws_url = format!(
+        "{}/sessions/{session_id}/ws?after=1",
+        h.base.replacen("http://", "ws://", 1)
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({"type": "auth", "token": token}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "auth_ok");
+    let replayed = next_json(&mut ws).await;
+    assert_eq!(replayed["type"], "event");
+    assert_eq!(replayed["seq"], 2);
+    assert_eq!(replayed["event"], events[1]["type"]);
+    for expected in &events[2..] {
+        assert_eq!(next_json(&mut ws).await["seq"], expected["seq"]);
+    }
+    // A new job in the session arrives live.
+    assert_eq!(
+        submit_in_session(&h, ocr_embed_spec("d"), &token)
+            .await
+            .status(),
+        202
+    );
+    let live = next_json(&mut ws).await;
+    assert_eq!(live["seq"], after + 1);
+
+    // Deleting the session removes its jobs; the socket is told.
+    let deleted: serde_json::Value = client
+        .delete(format!("{}/sessions/{session_id}", h.base))
+        .header("x-simple-ai-session", &token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(deleted["jobs_deleted"], 3);
+    loop {
+        let message = next_json(&mut ws).await;
+        if message["type"] == "session_deleted" {
+            break;
+        }
+    }
+    let gone = client
+        .get(format!("{}/sessions/{session_id}", h.base))
+        .bearer_auth(&h.key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), 404);
+    h.stop.request();
+}
+
+#[tokio::test]
+async fn websocket_rejects_a_wrong_token() {
+    use futures_util::{SinkExt, StreamExt};
+    let h = start().await;
+    let first: serde_json::Value = submit(&h, ocr_embed_spec("a"), Some(b"img"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let session_id = first["session_id"].as_str().unwrap();
+    let ws_url = format!(
+        "{}/sessions/{session_id}/ws",
+        h.base.replacen("http://", "ws://", 1)
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        r#"{"type":"auth","token":"sat_wrong"}"#.into(),
+    ))
+    .await
+    .unwrap();
+    let reply = ws.next().await.unwrap().unwrap();
+    let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    assert_eq!(reply["type"], "auth_error");
+    h.stop.request();
+}

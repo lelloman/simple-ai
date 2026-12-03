@@ -33,7 +33,11 @@ curl "$SIMPLE_AI_URL/v1/jobs" \
       }'
 ```
 
-Returns `202` with the job (see below).
+Returns `202` with the job (see below). Every job belongs to a **session**: the
+first submission creates one and the response carries `session_id` and a
+`session_token` (shown only this once). Send the token as
+`X-Simple-AI-Session: <token>` on later submissions to add jobs to the same
+session, for example one session per import or per worker.
 
 | Spec field | Meaning |
 |---|---|
@@ -55,6 +59,10 @@ too much pending work (`user_max_queued_tasks`, `user_max_queued_bytes`);
 Accepted work is never dropped to make room.
 
 ## Results
+
+Two ways to read results: per job, or as a session's event stream.
+
+### Per job
 
 ```
 GET    /v1/jobs/{id}                  the job, with results
@@ -93,6 +101,53 @@ DELETE /v1/jobs/{id}                  cancel pending tasks; delete the job and i
 - Listing: pass the last job's `cursor` as `after` to get the next page;
   `next_after` is null on the last page.
 - Jobs are visible only to the user who submitted them; others get `404`.
+  `GET /v1/jobs/{id}` also accepts the job's session token instead of
+  credentials.
+
+### Session events
+
+Each state change in a session is appended to its event log with a
+sequence number (1, 2, 3, …). Keep the last number you processed and ask for
+what comes after it; after a disconnect or restart, nothing still in the output
+area is lost.
+
+| Event (`type`) | Fields |
+|---|---|
+| `task_completed` | `job_id`, `task_id`, the job's `metadata`, and `result` when it is still stored and at most `inline_result_bytes` (64 KiB); otherwise fetch the job |
+| `task_failed` | `job_id`, `task_id`, `error`, `will_retry` |
+| `task_expired` | `job_id`, `task_id` |
+| `job_finished` | `job_id`, `status` |
+| `result_evicted` | `job_id`, `task_id` |
+| `job_deleted` | `job_id` |
+
+Every event also has `seq` and `created_at`.
+
+```
+GET    /v1/sessions/{id}/events?after=<seq>&limit=<n>&wait=<secs>
+GET    /v1/sessions/{id}/ws?after=<seq>
+GET    /v1/sessions/{id}
+DELETE /v1/sessions/{id}
+```
+
+- **HTTP polling:** `events` returns `{"data": [...], "last_seq": n}`. With
+  `wait` (up to 30 s) it holds the request until an event arrives, so a loop of
+  `after=<last_seq>&wait=30` behaves like a stream.
+- **WebSocket:** `ws` sends the backlog after `after`, then live events, each
+  as `{"type": "event", "event": "task_completed", "seq": …, …}`. When the
+  session is deleted it sends `{"type": "session_deleted"}` and closes. Server
+  pings every 30 s.
+- `GET /v1/sessions/{id}` returns the job count, task counts by status and
+  `last_seq`. `DELETE` cancels and deletes every job in the session, then the
+  session.
+
+**Access.** Session endpoints accept either the session token in
+`X-Simple-AI-Session`, or the owner's normal credentials. The token grants
+reading and cancelling that one session and nothing else, so a component that
+only consumes results does not need the API key. Adding jobs to a session
+needs both the token and the owner's credentials. On the WebSocket, send the
+token in the header on the upgrade request, or as the first message,
+`{"type": "auth", "token": "<token>"}`, within 10 s. Tokens are never put in
+URLs, so they stay out of access logs; only their hash is stored.
 
 ## Storage and retention
 
@@ -108,7 +163,9 @@ DELETE /v1/jobs/{id}                  cancel pending tasks; delete the job and i
 
 ## Execution
 
-- Up to `max_running` tasks (256) are taken at once, earliest deadline first.
+- Up to `max_running` tasks (256) are taken at once, taking turns between
+  users (each user's tasks earliest deadline first), so one user's large import
+  does not hold back other users.
   Each waits in the deferred queue, then runs through the same scheduler and
   router as the sync endpoint, and is recorded in the audit log with source
   `simple-ai-jobs`.
@@ -140,14 +197,17 @@ max_deadline_secs = 86400
 max_queue_age_secs = 86400
 max_attempts = 3
 max_running = 256
+inline_result_bytes = 65536
 ```
 
 In Docker, put `database_path`, `input_dir` and `output_dir` on a persistent
 volume.
 
+The admin dashboard's Requests page has a **Deferred work** panel: waiting
+groups in the deferred queue, job tasks by status, and how full the input and
+output areas are (`GET /admin/api/deferred`).
+
 ## Not yet
 
-- Sessions with a token, polling by event cursor and a WebSocket (phase 3).
-- Per-user fairness inside a model queue (phase 3).
 - Other task types (translations, summaries, classifications, extractions,
   audio) and ScT's image embedding and face recognition (phase 4).

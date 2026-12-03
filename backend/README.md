@@ -275,7 +275,9 @@ unchanged. Off by default (`[deferred] enabled`); see
 
 Submit a file plus a list of tasks (`ocr`, `embeddings`, `chat.completions`)
 with `POST /v1/jobs`, get a job ID back immediately, and poll
-`GET /v1/jobs/{id}` for results. Tasks wait in the deferred queue so work for
+`GET /v1/jobs/{id}` for results, or follow the job's session as an event stream
+(`/v1/sessions/{id}/events` long-polling or `/v1/sessions/{id}/ws`) with the
+session token returned on the first submission. Tasks wait in the deferred queue so work for
 the same model runs together. Inputs are stored once and deleted when done;
 results are kept in a 2 GiB output area for up to 7 days. Off by default
 (`[jobs] enabled`); see [docs/async-jobs.md](../docs/async-jobs.md).

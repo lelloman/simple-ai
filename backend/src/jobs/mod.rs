@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use crate::config::JobsConfig;
-use store::{status, JobRow, JobStore, NewTask, TaskRow};
+use store::{event, status, JobRow, JobStore, NewSession, NewTask, SessionRow, TaskRow};
 
 pub use store::ClaimedTask;
 
@@ -66,6 +66,26 @@ pub struct Submission {
     pub metadata: Option<serde_json::Value>,
     pub input: Option<(String, Vec<u8>)>,
     pub tasks: Vec<NewTask>,
+    /// The session to add the job to; `None` creates one.
+    pub session: Option<SessionRow>,
+}
+
+/// A stored job; `session_token` is set only when the job created its session.
+pub struct Submitted {
+    pub job: JobView,
+    pub session_token: Option<String>,
+}
+
+/// Session tokens are bearer secrets: only their SHA-256 is stored.
+pub fn hash_token(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn new_token() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    format!("sat_{}", hex::encode(bytes))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +124,8 @@ pub struct JobView {
     pub deadline_missed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub tasks: Vec<TaskView>,
     /// Position for `GET /v1/jobs?after=`.
     pub cursor: i64,
@@ -136,28 +158,52 @@ fn rfc3339(ms: i64) -> String {
 
 /// Overall job status from its tasks.
 fn job_status(tasks: &[TaskRow]) -> &'static str {
-    let has = |s: &str| tasks.iter().any(|t| t.status == s);
-    if has(status::RUNNING) {
-        return "running";
-    }
-    if has(status::QUEUED) {
-        return "queued";
-    }
-    let ok = tasks
-        .iter()
-        .filter(|t| t.status == status::COMPLETED || t.status == status::EVICTED)
-        .count();
-    if ok == tasks.len() {
-        "completed"
-    } else if ok > 0 {
-        "partially_failed"
-    } else if tasks.iter().all(|t| t.status == status::EXPIRED) {
-        "expired"
-    } else if tasks.iter().all(|t| t.status == status::CANCELLED) {
-        "cancelled"
-    } else {
-        "failed"
-    }
+    let statuses: Vec<&str> = tasks.iter().map(|t| t.status.as_str()).collect();
+    store::job_status_of(&statuses)
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionView {
+    pub id: String,
+    pub object: &'static str,
+    pub created_at: String,
+    /// Sequence number of the newest event.
+    pub last_seq: i64,
+    pub jobs: u64,
+    /// Task counts by status.
+    pub tasks: std::collections::BTreeMap<String, u64>,
+}
+
+/// One entry of a session's event log.
+#[derive(Debug, Serialize)]
+pub struct EventView {
+    pub seq: i64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub created_at: String,
+    pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// The job's metadata, on `task_completed`, so a consumer needs no lookup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
+    /// On `task_completed` when the result is still stored and no larger than
+    /// `inline_result_bytes`; otherwise fetch the job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    /// Event-specific fields: `error` and `will_retry` on `task_failed`,
+    /// `status` on `job_finished`.
+    #[serde(flatten)]
+    pub data: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JobsOverview {
+    pub tasks: std::collections::BTreeMap<String, u64>,
+    pub output_bytes: u64,
+    pub output_reserve_bytes: u64,
+    pub input_bytes: u64,
+    pub input_max_bytes: u64,
 }
 
 pub fn valid_task_id(id: &str) -> bool {
@@ -181,6 +227,8 @@ pub struct JobService {
     /// Approximate bytes in the output area; exact after each eviction pass.
     output_bytes: AtomicU64,
     notify: Notify,
+    /// Bumped whenever session events may have been appended.
+    events: tokio::sync::watch::Sender<u64>,
 }
 
 impl JobService {
@@ -203,6 +251,7 @@ impl JobService {
             inputs: tokio::sync::Mutex::new(()),
             output_bytes: AtomicU64::new(u64::MAX),
             notify: Notify::new(),
+            events: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -218,6 +267,15 @@ impl JobService {
         &self.notify
     }
 
+    /// Changes whenever new session events may exist.
+    pub fn subscribe_events(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.events.subscribe()
+    }
+
+    fn events_changed(&self) {
+        self.events.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     fn input_path(&self, sha: &str) -> PathBuf {
         self.input_dir.join(sha)
     }
@@ -226,14 +284,20 @@ impl JobService {
         self.output_dir.join(job_id).join(format!("{task_id}.json"))
     }
 
-    pub async fn submit(&self, submission: Submission) -> Result<JobView, SubmitError> {
+    pub async fn submit(&self, submission: Submission) -> Result<Submitted, SubmitError> {
         let Submission {
             user_id,
             deadline_secs,
             metadata,
             input,
             tasks,
+            session,
         } = submission;
+        if session.as_ref().is_some_and(|s| s.user_id != user_id) {
+            return Err(SubmitError::Invalid(
+                "the session belongs to another user".into(),
+            ));
+        }
         if tasks.is_empty() {
             return Err(SubmitError::Invalid("a job needs at least one task".into()));
         }
@@ -284,6 +348,18 @@ impl JobService {
         }
 
         let created_at = now_ms();
+        let (session_id, new_session, session_token) = match session {
+            Some(session) => (session.id, None, None),
+            None => {
+                let token = new_token();
+                let id = format!("ses_{}", uuid::Uuid::new_v4().simple());
+                let new = NewSession {
+                    id: id.clone(),
+                    token_hash: hash_token(&token),
+                };
+                (id, Some(new), Some(token))
+            }
+        };
         let row = JobRow {
             seq: 0,
             id: format!("job_{}", uuid::Uuid::new_v4().simple()),
@@ -295,8 +371,9 @@ impl JobService {
             input_name: input.map(|(name, _)| name),
             input_bytes: input_bytes as i64,
             finished_at: None,
+            session_id: Some(session_id),
         };
-        if let Err(error) = self.store.insert_job(&row, &tasks) {
+        if let Err(error) = self.store.insert_job(&row, &tasks, new_session.as_ref()) {
             if let (Some(path), true) = (&path, new_file) {
                 let _ = tokio::fs::remove_file(path).await;
             }
@@ -305,9 +382,149 @@ impl JobService {
         drop(_inputs);
         self.notify.notify_one();
         tracing::info!(job_id = %row.id, tasks = tasks.len(), input_bytes, "Job queued");
-        self.view(&row.id, false)
+        let job = self
+            .view(&row.id, false)
             .await?
-            .ok_or_else(|| SubmitError::Internal("job vanished after insert".into()))
+            .ok_or_else(|| SubmitError::Internal("job vanished after insert".into()))?;
+        Ok(Submitted { job, session_token })
+    }
+
+    /// The session a token grants access to.
+    pub fn session_for_token(&self, token: &str) -> Result<Option<SessionRow>, SubmitError> {
+        Ok(self.store.session_by_token(&hash_token(token))?)
+    }
+
+    pub fn session(&self, session_id: &str) -> Result<Option<SessionRow>, SubmitError> {
+        Ok(self.store.session(session_id)?)
+    }
+
+    pub fn session_view(&self, session: &SessionRow) -> Result<SessionView, SubmitError> {
+        let (jobs, tasks) = self.store.session_counts(&session.id)?;
+        let last_seq = self
+            .store
+            .session(&session.id)?
+            .map_or(session.last_seq, |s| s.last_seq);
+        Ok(SessionView {
+            id: session.id.clone(),
+            object: "session",
+            created_at: rfc3339(session.created_at),
+            last_seq,
+            jobs,
+            tasks,
+        })
+    }
+
+    /// Events after `after`, oldest first, with small results inlined.
+    pub async fn events(
+        &self,
+        session_id: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<EventView>, SubmitError> {
+        let rows = self.store.events(session_id, after, limit)?;
+        let mut metadata_cache: std::collections::HashMap<String, Option<serde_json::Value>> =
+            Default::default();
+        let mut views = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut metadata = None;
+            let mut result = None;
+            if row.kind == event::TASK_COMPLETED {
+                if !metadata_cache.contains_key(&row.job_id) {
+                    let found = self.store.get(&row.job_id)?.and_then(|(job, _)| {
+                        job.metadata
+                            .as_deref()
+                            .and_then(|m| serde_json::from_str(m).ok())
+                    });
+                    metadata_cache.insert(row.job_id.clone(), found);
+                }
+                metadata = metadata_cache[&row.job_id].clone();
+                if let Some(task_id) = &row.task_id {
+                    let path = self.result_path(&row.job_id, task_id);
+                    let small = tokio::fs::metadata(&path)
+                        .await
+                        .is_ok_and(|m| m.len() <= self.config.inline_result_bytes);
+                    if small {
+                        result = tokio::fs::read(&path)
+                            .await
+                            .ok()
+                            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    }
+                }
+            }
+            let data = row
+                .data
+                .as_deref()
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            views.push(EventView {
+                seq: row.seq,
+                kind: row.kind,
+                created_at: rfc3339(row.created_at),
+                job_id: row.job_id,
+                task_id: row.task_id,
+                metadata,
+                result,
+                data,
+            });
+        }
+        Ok(views)
+    }
+
+    /// Cancel and delete every job in the session, then the session.
+    pub async fn delete_session(&self, session: &SessionRow) -> Result<usize, SubmitError> {
+        let jobs = self.store.session_job_ids(&session.id)?;
+        for job_id in &jobs {
+            self.delete(&session.user_id, job_id).await?;
+        }
+        self.store.delete_session(&session.id)?;
+        self.events_changed();
+        tracing::info!(session_id = %session.id, jobs = jobs.len(), "Job session deleted");
+        Ok(jobs.len())
+    }
+
+    /// The job if it belongs to `session_id`.
+    pub async fn get_in_session(
+        &self,
+        session_id: &str,
+        job_id: &str,
+    ) -> Result<Option<JobView>, SubmitError> {
+        match self.store.get(job_id)? {
+            Some((job, _)) if job.session_id.as_deref() == Some(session_id) => {
+                self.view(job_id, true).await
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Record a failed attempt: retry at `retry_at`, or fail for good.
+    pub async fn record_failure(
+        &self,
+        task: &ClaimedTask,
+        error: &str,
+        retry_at: Option<i64>,
+    ) -> Result<(), SubmitError> {
+        match retry_at {
+            Some(at) => self
+                .store
+                .retry_later(&task.job_id, &task.task_id, at, error, now_ms())?,
+            None => self
+                .store
+                .fail(&task.job_id, &task.task_id, error, now_ms())?,
+        }
+        self.events_changed();
+        self.finish_if_done(&task.job_id).await
+    }
+
+    pub fn overview(&self) -> Result<JobsOverview, SubmitError> {
+        let (tasks, output_bytes, input_bytes) = self.store.totals()?;
+        Ok(JobsOverview {
+            tasks,
+            output_bytes,
+            output_reserve_bytes: self.config.output_reserve_bytes,
+            input_bytes,
+            input_max_bytes: self.config.input_max_bytes,
+        })
     }
 
     /// The job if it exists and belongs to `user_id`.
@@ -367,9 +584,10 @@ impl JobService {
             _ => return Ok(false),
         }
         let _inputs = self.inputs.lock().await;
-        let Some(sha) = self.store.delete(job_id)? else {
+        let Some(sha) = self.store.delete(job_id, now_ms())? else {
             return Ok(false);
         };
+        self.events_changed();
         if let Some(sha) = sha {
             self.release_input_locked(&sha).await;
         }
@@ -396,11 +614,13 @@ impl JobService {
             .store
             .complete(&task.job_id, &task.task_id, result.len() as i64, now_ms())?
         {
+            self.events_changed();
             // The job was deleted while the task ran.
             let _ = tokio::fs::remove_file(&path).await;
             let _ = tokio::fs::remove_dir(path.parent().unwrap_or(&self.output_dir)).await;
             return Ok(());
         }
+        self.events_changed();
         let total = self
             .output_bytes
             .load(Ordering::Relaxed)
@@ -413,9 +633,12 @@ impl JobService {
     }
 
     pub async fn finish_if_done(&self, job_id: &str) -> Result<(), SubmitError> {
-        if let Some(Some(sha)) = self.store.finish_if_done(job_id, now_ms())? {
-            let _inputs = self.inputs.lock().await;
-            self.release_input_locked(&sha).await;
+        if let Some(sha) = self.store.finish_if_done(job_id, now_ms())? {
+            self.events_changed();
+            if let Some(sha) = sha {
+                let _inputs = self.inputs.lock().await;
+                self.release_input_locked(&sha).await;
+            }
         }
         Ok(())
     }
@@ -440,7 +663,10 @@ impl JobService {
     async fn evict(&self) -> Result<usize, SubmitError> {
         let completed_before = now_ms() - (self.config.output_max_age_secs as i64) * 1000;
         let target = self.config.output_reserve_bytes / 10 * 9;
-        let (victims, kept) = self.store.evict(target, completed_before)?;
+        let (victims, kept) = self.store.evict(target, completed_before, now_ms())?;
+        if !victims.is_empty() {
+            self.events_changed();
+        }
         for (job_id, task_id) in &victims {
             let _ = tokio::fs::remove_file(self.result_path(job_id, task_id)).await;
         }
@@ -462,6 +688,9 @@ impl JobService {
         let expired = self
             .store
             .expire(now - (self.config.max_queue_age_secs as i64) * 1000, now)?;
+        if !expired.is_empty() {
+            self.events_changed();
+        }
         for job_id in &expired {
             self.finish_if_done(job_id).await?;
         }
@@ -551,6 +780,7 @@ fn build_view(
             .metadata
             .as_deref()
             .and_then(|m| serde_json::from_str(m).ok()),
+        session_id: job.session_id,
         tasks: tasks
             .into_iter()
             .map(|t| TaskView {
@@ -600,6 +830,7 @@ mod tests {
                     request: "{}".into(),
                 })
                 .collect(),
+            session: None,
         }
     }
 
@@ -614,11 +845,13 @@ mod tests {
         let a = jobs
             .submit(submission("u", Some(b"img"), &["ocr", "embed"]))
             .await
-            .unwrap();
+            .unwrap()
+            .job;
         let b = jobs
             .submit(submission("u", Some(b"img"), &["ocr"]))
             .await
-            .unwrap();
+            .unwrap()
+            .job;
         assert_eq!(a.status, "queued");
         assert_eq!(a.metadata, Some(serde_json::json!({"file": 7})));
         assert_eq!(input_files(dir.path()), 1);
@@ -697,7 +930,8 @@ mod tests {
         let job = jobs
             .submit(submission("u", None, &["a", "b", "c"]))
             .await
-            .unwrap();
+            .unwrap()
+            .job;
         let claimed = jobs.store().claim(10, now_ms()).unwrap();
         for (i, task) in claimed.iter().enumerate() {
             jobs.store_result(task, format!("{{\"n\":{i}, \"pad\":0}}").as_bytes())
@@ -721,7 +955,8 @@ mod tests {
         let job = jobs
             .submit(submission("u", Some(b"img"), &["a"]))
             .await
-            .unwrap();
+            .unwrap()
+            .job;
         let claimed = jobs.store().claim(10, now_ms()).unwrap();
         assert!(!jobs.delete("other", &job.id).await.unwrap());
         assert!(jobs.delete("u", &job.id).await.unwrap());
