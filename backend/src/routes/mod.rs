@@ -17,6 +17,7 @@ pub mod responses;
 pub mod speech;
 pub mod summaries;
 pub mod translations;
+pub mod vision;
 
 pub mod gateway_auth;
 

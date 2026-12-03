@@ -12,6 +12,7 @@ pub mod ocr;
 pub mod speech;
 pub mod summaries;
 pub mod translations;
+pub mod vision;
 
 use std::sync::Arc;
 
@@ -33,6 +34,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(models::router())
         .merge(ocr::router())
         .merge(speech::router())
+        .merge(vision::router())
         .layer(simple_server::web::middleware::from_fn_with_state(
             state,
             crate::drain::admission,

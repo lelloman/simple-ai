@@ -311,6 +311,7 @@ fn default_pressure_groups() -> std::collections::BTreeMap<String, Vec<String>> 
             &["embed_small", "embed_large", "audio_embeddings"],
         ),
         ("tts", &["tts"]),
+        ("vision", &["vision"]),
         ("decisions", &["semantic_decisions", "text_classification"]),
         ("extraction", &["information_extraction"]),
         ("translation", &["translate"]),
@@ -492,6 +493,9 @@ pub struct ModelsConfig {
     /// Exact model IDs (case-insensitive).
     #[serde(default)]
     pub tts: Vec<String>,
+    /// Image embedding and face models, served by runners' vision engine.
+    #[serde(default)]
+    pub vision: Vec<String>,
     /// Models classified as zero-shot text classifiers.
     #[serde(default)]
     pub text_classification: Vec<String>,
@@ -523,6 +527,7 @@ impl ModelsConfig {
             "embed_large" => &self.embed_large,
             "audio_embeddings" => &self.audio_embeddings,
             "tts" => &self.tts,
+            "vision" => &self.vision,
             "text_classification" => &self.text_classification,
             "information_extraction" => &self.information_extraction,
             "semantic_decisions" => &self.semantic_decisions,
@@ -582,6 +587,12 @@ impl ModelsConfig {
         for id in &self.tts {
             if lower == id.to_lowercase() {
                 return Some("tts");
+            }
+        }
+
+        for id in &self.vision {
+            if lower == id.to_lowercase() {
+                return Some("vision");
             }
         }
 

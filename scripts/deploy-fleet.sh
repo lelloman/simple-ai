@@ -14,6 +14,7 @@ CHATTERBOX_PROVIDER="$PROJECT_DIR/scripts/simple_ai_chatterbox_provider.py"
 CLASSIFICATION_PROVIDER="$PROJECT_DIR/scripts/simple_ai_classification_provider.py"
 EXTRACTION_PROVIDER="$PROJECT_DIR/scripts/simple_ai_extraction_provider.py"
 TRANSLATION_PROVIDER="$PROJECT_DIR/scripts/simple_ai_translation_provider.py"
+VISION_PROVIDER="$PROJECT_DIR/scripts/simple_ai_vision_provider.py"
 
 # CLI options
 BUILD=false
@@ -255,6 +256,7 @@ deploy_host() {
         echo "[DRY-RUN] Would upload binary to $ssh_target:$deploy_dir/simple-ai-runner"
         echo "[DRY-RUN] Would upload audio provider to $ssh_target:$deploy_dir/simple-ai-audio-provider.py"
         echo "[DRY-RUN] Would upload XTTS provider to $ssh_target:$deploy_dir/simple-ai-xtts-provider.py"
+        echo "[DRY-RUN] Would upload vision provider to $ssh_target:$deploy_dir/simple-ai-vision-provider.py"
         echo "[DRY-RUN] Would upload Chatterbox provider to $ssh_target:$deploy_dir/simple-ai-chatterbox-provider.py"
         echo "[DRY-RUN] Would upload translation provider and language map to $ssh_target:$deploy_dir"
         echo "[DRY-RUN] Would upload extraction provider to $ssh_target:$deploy_dir/simple-ai-extraction-provider.py"
@@ -297,6 +299,10 @@ deploy_host() {
     # Upload audio provider helper used by audio embedding runners.
     echo "  Uploading audio provider..."
     scp -q "$AUDIO_PROVIDER" "$ssh_target:$deploy_dir/simple-ai-audio-provider.py"
+
+    # Upload vision provider helper used by image embedding / face runners.
+    echo "  Uploading vision provider..."
+    scp -q "$VISION_PROVIDER" "$ssh_target:$deploy_dir/simple-ai-vision-provider.py"
 
     # Upload XTTS provider helper used by TTS runners.
     echo "  Uploading XTTS provider..."

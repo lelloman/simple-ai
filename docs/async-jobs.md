@@ -15,7 +15,8 @@ soon as they are claimed without grouping.
 `POST /v1/jobs`, multipart, with the usual inference credentials:
 
 - `spec`: JSON, required.
-- `file`: the input, optional (needed by `ocr` and `audio.embeddings`). Stored once however many
+- `file`: the input, optional (needed by `ocr`, `audio.embeddings`,
+  `image.embeddings` and `faces`). Stored once however many
   tasks use it.
 
 ```bash
@@ -52,6 +53,8 @@ session, for example one session per import or per worker.
 |---|---|---|
 | `ocr` | `/v1/ocr` | `file`, optional `options` |
 | `audio.embeddings` | `/v1/audio/embeddings` | `file`, `options` |
+| `image.embeddings` | `/v1/images/embeddings` | `file`, `options` |
+| `faces` | `/v1/faces` | `file`, `options` |
 | `embeddings` | `/v1/embeddings` | `body` |
 | `chat.completions` | `/v1/chat/completions` | `body` |
 | `translations` | `/v1/translations` | `body` |
@@ -218,6 +221,4 @@ The admin dashboard's Requests page has a **Deferred work** panel: waiting
 groups in the deferred queue, job tasks by status, and how full the input and
 output areas are (`GET /admin/api/deferred`).
 
-## Not yet
-
-- Image embedding and face recognition: no runner engine serves them yet.
+See [vision.md](vision.md) for the image embedding and face models.

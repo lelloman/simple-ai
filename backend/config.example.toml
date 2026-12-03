@@ -80,7 +80,7 @@ information_extraction = ["fastino/gliner2.5-multi-v1"]
 semantic_decisions = ["autotrust/JEV-9B"]
 # Model classification for routing and permissions.
 # Users with "model:specific" role can request exact models.
-# Users without it can only request classes, plus configured audio embedding and TTS models.
+# Users without it can only request classes, plus configured audio embedding, TTS and vision models.
 # Models not in either list are not available for class-based requests.
 big = [
     "code:smart", # The runner resolves its dedicated smart-model route.
@@ -104,6 +104,11 @@ audio_embeddings = [
 ]
 tts = [
     "xtts-v2",
+]
+# Image embedding and face models (runners' vision engine), requested by id.
+vision = [
+    "siglip2-base",
+    "buffalo-l",
 ]
 text_classification = [
     "MoritzLaurer/bge-m3-zeroshot-v2.0",
@@ -158,6 +163,7 @@ fast = ["halo", "gpu-server"]   # Wake both; use whichever boots first
 big = ["halo"]                  # Only halos can run big models
 audio_embeddings = ["gpu-server"]
 tts = ["gpu-server"]
+vision = ["gpu-server"]
 text_classification = ["gpu-server"]
 
 [pressure]
@@ -178,6 +184,7 @@ fast = ["fast"]
 big = ["big"]
 embeddings = ["embed_small", "embed_large", "audio_embeddings"]
 tts = ["tts"]
+vision = ["vision"]
 decisions = ["semantic_decisions", "text_classification"]
 extraction = ["information_extraction"]
 

@@ -34,6 +34,8 @@ pub enum TaskKind {
     Classifications,
     Extractions,
     AudioEmbeddings,
+    ImageEmbeddings,
+    Faces,
 }
 
 impl TaskKind {
@@ -47,6 +49,8 @@ impl TaskKind {
             "classifications" => Some(Self::Classifications),
             "extractions" => Some(Self::Extractions),
             "audio.embeddings" => Some(Self::AudioEmbeddings),
+            "image.embeddings" => Some(Self::ImageEmbeddings),
+            "faces" => Some(Self::Faces),
             _ => None,
         }
     }
@@ -61,6 +65,8 @@ impl TaskKind {
             Self::Classifications => "classifications",
             Self::Extractions => "extractions",
             Self::AudioEmbeddings => "audio.embeddings",
+            Self::ImageEmbeddings => "image.embeddings",
+            Self::Faces => "faces",
         }
     }
 
@@ -75,11 +81,13 @@ impl TaskKind {
             Self::Classifications => "/v1/classifications",
             Self::Extractions => "/v1/extractions",
             Self::AudioEmbeddings => "/v1/audio/embeddings",
+            Self::ImageEmbeddings => crate::routes::vision::IMAGE_EMBEDDINGS_PATH,
+            Self::Faces => crate::routes::vision::FACES_PATH,
         }
     }
 
     /// Every type, for error messages and docs.
-    pub const ALL: [TaskKind; 8] = [
+    pub const ALL: [TaskKind; 10] = [
         Self::Ocr,
         Self::Embeddings,
         Self::ChatCompletions,
@@ -88,11 +96,16 @@ impl TaskKind {
         Self::Classifications,
         Self::Extractions,
         Self::AudioEmbeddings,
+        Self::ImageEmbeddings,
+        Self::Faces,
     ];
 
     /// Whether the task reads the job's input file.
     pub fn needs_input(self) -> bool {
-        matches!(self, Self::Ocr | Self::AudioEmbeddings)
+        matches!(
+            self,
+            Self::Ocr | Self::AudioEmbeddings | Self::ImageEmbeddings | Self::Faces
+        )
     }
 }
 

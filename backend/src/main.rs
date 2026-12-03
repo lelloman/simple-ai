@@ -369,6 +369,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             state.clone(),
         ))
         .merge(simple_ai_backend::routes::speech::router(state.clone()))
+        .merge(simple_ai_backend::routes::vision::router(state.clone()))
         .layer(simple_server::web::middleware::from_fn_with_state(
             simple_ai_backend::gateway::deferred::MaxWaitPolicy {
                 cap_secs: deferred_enabled.then_some(config.deferred.max_sync_wait_secs),

@@ -641,6 +641,61 @@ impl InferenceRouter {
         })
     }
 
+    /// Route a vision request to a runner offering `model`. With a file, the
+    /// runner gets multipart `file` + `options`; without, `body` as JSON. The
+    /// body's `model` becomes the runner's local name for the model.
+    pub async fn vision<Resp: DeserializeOwned>(
+        &self,
+        model: &str,
+        path: &str,
+        file: Option<(String, Vec<u8>)>,
+        mut body: serde_json::Value,
+    ) -> Result<RoutedResponse<Resp>, RouterError> {
+        let selection = self.select_runner_for_model(model).await?;
+        let resolved_model = selection.resolved_model.clone();
+        let (runner, reservation) = self
+            .reserve_current(
+                &selection.runner.id,
+                selection.runner.generation,
+                Some(&resolved_model),
+                false,
+            )
+            .await?;
+        let runner_id = runner.id.clone();
+        if let Some(object) = body.as_object_mut() {
+            object.insert(
+                "model".to_string(),
+                serde_json::Value::String(runner.resolve_model_alias(&resolved_model)),
+            );
+        }
+        let response = match file {
+            Some((file_name, file_bytes)) => {
+                let form = reqwest::multipart::Form::new()
+                    .part(
+                        "file",
+                        reqwest::multipart::Part::bytes(file_bytes).file_name(file_name),
+                    )
+                    .text("options", body.to_string());
+                self.proxy_multipart(&runner, path, form).await
+            }
+            None => self.proxy_request_value(&runner, path, body).await,
+        };
+        drop(reservation);
+        if let Some(breaker) = &self.circuit_breaker {
+            if response.is_ok() {
+                breaker.record_success(&runner_id);
+            } else {
+                breaker.record_failure(&runner_id);
+            }
+        }
+        Ok(RoutedResponse {
+            model_revision: runner.model_revision(&resolved_model),
+            response: response?,
+            runner_id,
+            resolved_model,
+        })
+    }
+
     /// Route a speech request and return the raw audio/SSE response.
     pub async fn speech_raw(
         &self,
@@ -1436,6 +1491,7 @@ impl InferenceRouter {
                 ModelClass::EmbedLarge => self.models_config.embed_large.first(),
                 ModelClass::AudioEmbeddings => self.models_config.audio_embeddings.first(),
                 ModelClass::Tts => self.models_config.tts.first(),
+                ModelClass::Vision => self.models_config.vision.first(),
                 ModelClass::Translate => self.models_config.translate.first(),
                 ModelClass::Summarize => self.models_config.summarize.first(),
                 ModelClass::Tag => self.models_config.tag.first(),

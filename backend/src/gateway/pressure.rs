@@ -27,13 +27,14 @@ use super::registry::RunnerRegistry;
 use super::telemetry::RouterTelemetry;
 
 /// Class names in `ModelsConfig`, in display order.
-const CLASSES: [&str; 13] = [
+const CLASSES: [&str; 14] = [
     "big",
     "fast",
     "embed_small",
     "embed_large",
     "audio_embeddings",
     "tts",
+    "vision",
     "text_classification",
     "information_extraction",
     "semantic_decisions",
@@ -48,6 +49,7 @@ fn class_for_engine_type(engine_type: &str) -> Option<&'static str> {
     match engine_type {
         "tts" => Some("tts"),
         "audio_embeddings" => Some("audio_embeddings"),
+        "vision" => Some("vision"),
         "classification" => Some("text_classification"),
         "extraction" => Some("information_extraction"),
         "translation" => Some("translate"),

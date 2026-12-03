@@ -175,6 +175,56 @@ async fn start() -> Harness {
             }),
         )
         .route(
+            "/v1/images/embeddings",
+            post(|| async {
+                Json(serde_json::json!({
+                    "object": "image.embedding", "model": "model-a",
+                    "embedding": [0.6, 0.8], "dim": 2
+                }))
+            }),
+        )
+        .route(
+            "/v1/images/text-embeddings",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                let n = body["input"].as_array().map_or(0, |a| a.len());
+                Json(serde_json::json!({
+                    "object": "list", "model": body["model"], "dim": 2,
+                    "data": (0..n).map(|i| serde_json::json!({"index": i, "embedding": [1.0, 0.0]}))
+                        .collect::<Vec<_>>()
+                }))
+            }),
+        )
+        .route(
+            "/v1/faces",
+            // Reports the uploaded file's size as the width and echoes max_faces
+            // as the number of faces, so tests can see both reached the runner.
+            post(
+                |mut form: simple_server::web::extract::Multipart| async move {
+                    let mut size = 0;
+                    let mut max_faces = 1;
+                    while let Some(field) = form.next_field().await.unwrap() {
+                        match field.name().unwrap_or("") {
+                            "file" => size = field.bytes().await.unwrap().len(),
+                            "options" => {
+                                let options: serde_json::Value =
+                                    serde_json::from_str(&field.text().await.unwrap()).unwrap();
+                                max_faces = options["max_faces"].as_u64().unwrap_or(1);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let face = serde_json::json!({
+                        "bbox": [1.0, 2.0, 3.0, 4.0], "score": 0.9,
+                        "landmarks": [[1.0, 1.0]], "embedding": [0.0, 1.0]
+                    });
+                    Json(serde_json::json!({
+                        "object": "faces", "model": "model-a", "width": size, "height": 1,
+                        "dim": 2, "faces": vec![face; max_faces as usize]
+                    }))
+                },
+            ),
+        )
+        .route(
             "/v1/audio/embeddings",
             post(|| async {
                 Json(serde_json::json!({
@@ -220,7 +270,11 @@ async fn start() -> Harness {
         jobs,
         stop.clone(),
     ));
-    let app = Router::new().nest("/v1", simple_ai_backend::routes::jobs::router(state));
+    let app = Router::new().nest(
+        "/v1",
+        simple_ai_backend::routes::jobs::router(state.clone())
+            .merge(simple_ai_backend::routes::vision::router(state)),
+    );
     let listener = simple_server::http::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(simple_server::web::serve_with_connect_info(
@@ -399,7 +453,7 @@ async fn invalid_specs_are_rejected() {
             "streaming",
         ),
         (
-            serde_json::json!({"tasks": [{"type": "faces"}]}),
+            serde_json::json!({"tasks": [{"type": "image.captions"}]}),
             None,
             "unknown type",
         ),
@@ -695,5 +749,91 @@ async fn translation_and_audio_embedding_tasks_run() {
     assert_eq!(job["status"], "completed", "{job}");
     assert_eq!(job["tasks"][0]["result"]["data"][0]["translation"], "hello");
     assert_eq!(job["tasks"][1]["result"]["dim"], 2);
+    h.stop.request();
+}
+
+#[tokio::test]
+async fn vision_endpoints_and_job_tasks_reach_the_runner() {
+    let h = start().await;
+    let client = reqwest::Client::new();
+
+    let text: serde_json::Value = client
+        .post(format!("{}/images/text-embeddings", h.base))
+        .bearer_auth(&h.key)
+        .json(&serde_json::json!({"model": "model-a", "input": ["a dog", "a cat"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(text["data"].as_array().unwrap().len(), 2, "{text}");
+    assert_eq!(text["model"], "model-a");
+
+    let form = reqwest::multipart::Form::new()
+        .text("options", r#"{"model":"model-a","max_faces":2}"#)
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(&b"12345"[..]).file_name("p.jpg"),
+        );
+    let faces: serde_json::Value = client
+        .post(format!("{}/faces", h.base))
+        .bearer_auth(&h.key)
+        .multipart(form)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(faces["width"], 5, "{faces}");
+    assert_eq!(faces["faces"].as_array().unwrap().len(), 2);
+
+    let bad = client
+        .post(format!("{}/faces", h.base))
+        .bearer_auth(&h.key)
+        .multipart(
+            reqwest::multipart::Form::new()
+                .text("options", r#"{"model":"model-a","min_score":3}"#)
+                .part(
+                    "file",
+                    reqwest::multipart::Part::bytes(&b"x"[..]).file_name("p.jpg"),
+                ),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    let response = submit(
+        &h,
+        serde_json::json!({"tasks": [
+            {"id": "clip", "type": "image.embeddings", "options": {"model": "model-a"}},
+            {"id": "faces", "type": "faces", "options": {"model": "model-a", "max_faces": 3}}
+        ]}),
+        Some(b"photo-bytes"),
+    )
+    .await;
+    assert_eq!(response.status(), 202);
+    let id = response.json::<serde_json::Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let job = wait_finished(&h, &id).await;
+    assert_eq!(job["status"], "completed", "{job}");
+    assert_eq!(job["tasks"][0]["result"]["dim"], 2);
+    assert_eq!(job["tasks"][1]["result"]["width"], 11);
+    assert_eq!(
+        job["tasks"][1]["result"]["faces"].as_array().unwrap().len(),
+        3
+    );
+
+    let invalid = submit(
+        &h,
+        serde_json::json!({"tasks": [{"type": "faces", "options": {"model": "model-a"}}]}),
+        None,
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
     h.stop.request();
 }

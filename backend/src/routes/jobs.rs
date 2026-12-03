@@ -346,6 +346,30 @@ fn validate_task(
                 serde_json::to_string(&request).map_err(|e| e.to_string())?,
             )
         }
+        TaskKind::ImageEmbeddings | TaskKind::Faces => {
+            if spec.body.is_some() {
+                return Err(field_error("body"));
+            }
+            let options = spec
+                .options
+                .ok_or_else(|| format!("task {task_id}: {} needs options", kind.as_str()))?;
+            let model = if kind == TaskKind::Faces {
+                let options: simple_ai_common::FaceOptions =
+                    serde_json::from_value(options.clone())
+                        .map_err(|e| format!("task {task_id}: invalid options: {e}"))?;
+                options
+                    .validate()
+                    .map_err(|e| format!("task {task_id}: {e}"))?;
+                options.model
+            } else {
+                serde_json::from_value::<simple_ai_common::ImageEmbeddingOptions>(options.clone())
+                    .map_err(|e| format!("task {task_id}: invalid options: {e}"))?
+                    .model
+            };
+            super::vision::check_vision_model(&auth_user.roles, &model, &state.config.models)
+                .map_err(|e| format!("task {task_id}: {e}"))?;
+            (model, options.to_string())
+        }
         TaskKind::AudioEmbeddings => {
             if spec.body.is_some() {
                 return Err(field_error("body"));

@@ -116,6 +116,8 @@ pub struct EnginesConfig {
     pub audio_embeddings: Option<AudioEmbeddingEngineConfig>,
     /// Process-backed text-to-speech engine configuration.
     pub tts: Option<TtsEngineConfig>,
+    /// Process-backed image embedding and face analysis engine.
+    pub vision: Option<VisionEngineConfig>,
     /// Managed OpenAI-compatible vLLM engine.
     pub vllm: Option<VllmEngineConfig>,
     /// Process-backed zero-shot text classification engine.
@@ -476,6 +478,71 @@ pub struct AudioEmbeddingModelConfig {
     pub size_bytes: Option<u64>,
     #[serde(default)]
     pub namespaces: Vec<AudioEmbeddingNamespaceInfo>,
+}
+
+/// Process-backed image embedding and face analysis engine configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionEngineConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Command to start a provider process. The runner appends
+    /// `--model <id> --port <port> --kind <kind>` and the model's `args`.
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub models: Vec<VisionModelConfig>,
+    #[serde(default = "default_vision_max_loaded_models")]
+    pub max_loaded_models: usize,
+    /// Idle time before a loaded provider becomes eligible for opportunistic eviction.
+    #[serde(default = "default_opportunistic_unload_cooldown_secs")]
+    pub opportunistic_unload_cooldown_secs: u64,
+    #[serde(default = "default_vision_max_file_mb")]
+    pub max_file_mb: u64,
+    #[serde(default = "default_audio_embedding_startup_timeout_secs")]
+    pub startup_timeout_secs: u64,
+    #[serde(default = "default_audio_embedding_shutdown_timeout_secs")]
+    pub shutdown_timeout_secs: u64,
+}
+
+/// What a vision model does; decides which endpoints accept it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionModelKind {
+    /// Image (and text) embeddings in one space, e.g. SigLIP or CLIP.
+    ImageEmbedding,
+    /// Face detection plus identity embeddings, e.g. InsightFace.
+    Faces,
+}
+
+impl VisionModelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ImageEmbedding => "image_embedding",
+            Self::Faces => "faces",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionModelConfig {
+    pub id: String,
+    pub kind: VisionModelKind,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    /// Extra provider arguments for this model.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+fn default_vision_max_loaded_models() -> usize {
+    2
+}
+fn default_vision_max_file_mb() -> u64 {
+    50
 }
 
 impl Default for AudioEmbeddingEngineConfig {
