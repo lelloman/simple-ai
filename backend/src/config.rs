@@ -411,8 +411,13 @@ fn default_admin_role() -> String {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DatabaseConfig {
+    /// Audit database: request/response logs and metrics.
     #[serde(default = "default_database_url")]
     pub url: String,
+    /// Accounts database: users, API keys and runners, the state worth
+    /// backing up. Defaults to `accounts.db` beside the audit database.
+    #[serde(default)]
+    pub accounts_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -827,6 +832,7 @@ impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             url: default_database_url(),
+            accounts_url: None,
         }
     }
 }
@@ -1178,6 +1184,7 @@ mod tests {
     fn test_database_config_defaults() {
         let config = DatabaseConfig::default();
         assert_eq!(config.url, "sqlite:./data/audit.db");
+        assert_eq!(config.accounts_url, None);
     }
 
     #[test]

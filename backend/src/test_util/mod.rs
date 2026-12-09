@@ -36,6 +36,7 @@ pub fn test_config() -> Config {
         },
         database: DatabaseConfig {
             url: ":memory:".to_string(),
+            accounts_url: None,
         },
         logging: LoggingConfig {
             level: "debug".to_string(),
@@ -65,7 +66,13 @@ pub async fn create_test_state() -> AppState {
 pub async fn create_test_state_with_config(config: Config) -> AppState {
     let jwks_client = JwksClient::new(&config.oidc).await.unwrap();
     let ollama_client = OllamaClient::new(&config.ollama.base_url, &config.ollama.model);
-    let audit_logger = Arc::new(AuditLogger::new(&config.database.url).unwrap());
+    let audit_logger = Arc::new(
+        AuditLogger::open(
+            &config.database.url,
+            config.database.accounts_url.as_deref(),
+        )
+        .unwrap(),
+    );
     let lang_detector = Mutex::new(FastText::default());
 
     let runner_registry = Arc::new(RunnerRegistry::new());

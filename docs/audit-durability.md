@@ -1,7 +1,9 @@
 # Audit database durability
 
 The audit database (`[database] url`, usually `audit.db`) is a SQLite file in
-WAL mode with `synchronous=NORMAL`. `AuditLogger::new` switches an existing
+WAL mode with `synchronous=NORMAL`. Users, API keys and runners live in the
+attached [accounts database](accounts-database.md) (`accounts.db`), which has
+the same journal settings. `AuditLogger::new` switches an existing
 rollback-journal file to WAL on first open; the mode persists in the file.
 
 ## Request path
@@ -51,7 +53,8 @@ the gateway stopped.
 | --- | --- | --- |
 | Request, streamed and response bodies (`requests.request_body`, `requests.stream_body`, `responses.response_body`) | 2 days | set to `NULL` |
 | Request, response and inference-metric rows | 365 days | deleted |
-| Aggregates (`runner_metrics`, `model_context_metrics`), users, API keys, runners | forever | — |
+| Aggregates (`runner_metrics`, `model_context_metrics`) | forever | — |
+| Users, API keys, runners (in `accounts.db`) | forever | — |
 
 Owner decision (2026-11-21): bodies are kept 2 days and metadata rows 365 days,
 for every model class, including `class:tagger`.

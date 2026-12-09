@@ -57,22 +57,185 @@ fn is_memory(path: &str) -> bool {
     path.is_empty() || path == ":memory:"
 }
 
-fn open_connection(path: &str) -> Result<Connection, AuditError> {
+/// Schema name under which the accounts database is attached to every
+/// audit connection. Identity tables are always referenced as
+/// `accounts.<table>`: a legacy audit.db still holds its own, no longer
+/// maintained, copies of them.
+const ACCOUNTS_SCHEMA: &str = "accounts";
+
+/// Durable identity and configuration tables that live in the accounts
+/// database, in copy order (users before the keys that reference them).
+const ACCOUNT_TABLES: [&str; 3] = ["users", "api_keys", "runners"];
+
+/// Marker row recording that the legacy audit.db tables were imported.
+const LEGACY_IMPORT_MIGRATION: &str = "import-legacy-audit-tables";
+
+/// File name of the accounts database when no path is configured.
+pub const DEFAULT_ACCOUNTS_FILE: &str = "accounts.db";
+
+fn set_wal(conn: &Connection, schema: &str, label: &str) -> Result<(), AuditError> {
+    match conn.query_row(&format!("PRAGMA {schema}.journal_mode = WAL"), [], |row| {
+        row.get::<_, String>(0)
+    }) {
+        Ok(mode) if mode.eq_ignore_ascii_case("wal") => {}
+        Ok(mode) => tracing::warn!(%mode, "{label} database is not in WAL mode"),
+        Err(error) => tracing::warn!(%error, "Cannot switch {label} database to WAL mode"),
+    }
+    conn.execute_batch(&format!("PRAGMA {schema}.synchronous = NORMAL"))
+        .map_err(|e| AuditError::DatabaseError(e.to_string()))
+}
+
+/// Open the audit database with the accounts database attached as
+/// `accounts`.
+fn open_connection(path: &str, accounts_path: &str) -> Result<Connection, AuditError> {
     let conn = Connection::open(path).map_err(|e| AuditError::DatabaseError(e.to_string()))?;
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
+    // The bundled SQLite enforces foreign keys by default, but they cannot
+    // span database files: requests.user_id refers to users, which now live
+    // in the accounts database (a legacy audit.db's own users table is no
+    // longer kept up to date). Integrity is kept by the application, which
+    // creates the user before logging its requests or creating its keys.
+    conn.pragma_update(None, "foreign_keys", false)
+        .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
+    conn.execute(
+        &format!("ATTACH DATABASE ?1 AS {ACCOUNTS_SCHEMA}"),
+        params![accounts_path],
+    )
+    .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
     if !is_memory(path) {
-        match conn
-            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
-        {
-            Ok(mode) if mode.eq_ignore_ascii_case("wal") => {}
-            Ok(mode) => tracing::warn!(%mode, "Audit database is not in WAL mode"),
-            Err(error) => tracing::warn!(%error, "Cannot switch audit database to WAL mode"),
-        }
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
+        set_wal(&conn, "main", "Audit")?;
+        set_wal(&conn, ACCOUNTS_SCHEMA, "Accounts")?;
     }
     Ok(conn)
+}
+
+/// Resolve the accounts database path: the configured one, or
+/// `accounts.db` beside a file audit database, or in memory beside an
+/// in-memory one.
+fn resolve_accounts_path(
+    audit_path: &str,
+    accounts_url: Option<&str>,
+) -> Result<String, AuditError> {
+    let accounts = match accounts_url.map(|url| url.strip_prefix("sqlite:").unwrap_or(url)) {
+        Some(path) if !path.is_empty() => path.to_string(),
+        _ if is_memory(audit_path) => ":memory:".to_string(),
+        _ => Path::new(audit_path)
+            .with_file_name(DEFAULT_ACCOUNTS_FILE)
+            .to_string_lossy()
+            .into_owned(),
+    };
+    if !is_memory(audit_path) && is_memory(&accounts) {
+        // Every pooled connection would get its own private, empty database.
+        return Err(AuditError::DatabaseError(
+            "the accounts database must be a file when the audit database is a file".into(),
+        ));
+    }
+    if !is_memory(audit_path) && Path::new(&accounts) == Path::new(audit_path) {
+        return Err(AuditError::DatabaseError(
+            "the accounts database must be a different file from the audit database".into(),
+        ));
+    }
+    Ok(accounts)
+}
+
+fn table_columns(conn: &Connection, schema: &str, table: &str) -> Result<Vec<String>, AuditError> {
+    let db = |e: rusqlite::Error| AuditError::DatabaseError(e.to_string());
+    conn.prepare("SELECT name FROM pragma_table_info(?1, ?2) ORDER BY cid")
+        .map_err(db)?
+        .query_map(params![table, schema], |row| row.get::<_, String>(0))
+        .map_err(db)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db)
+}
+
+/// Create the accounts tables and, once, copy users, API keys and runners
+/// from a legacy audit.db into them.
+///
+/// The copy runs in one transaction together with its marker row, so it is
+/// all-or-nothing and later starts skip it. Only columns present on both
+/// sides are copied (an old audit.db may predate some of them; the defaults
+/// apply). The legacy tables are left untouched so an older image still
+/// starts against the same audit.db.
+fn bootstrap_accounts(conn: &mut Connection) -> Result<(), AuditError> {
+    let db = |e: rusqlite::Error| AuditError::DatabaseError(e.to_string());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db)?;
+    for table in ACCOUNT_TABLES {
+        super::schema::create_table_in(&tx, ACCOUNTS_SCHEMA, table)?;
+    }
+    tx.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {ACCOUNTS_SCHEMA}.migrations (
+            name TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        )"
+    ))
+    .map_err(db)?;
+    let imported: bool = tx
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {ACCOUNTS_SCHEMA}.migrations WHERE name = ?1)"),
+            params![LEGACY_IMPORT_MIGRATION],
+            |row| row.get(0),
+        )
+        .map_err(db)?;
+    if !imported {
+        for table in ACCOUNT_TABLES {
+            let source = table_columns(&tx, "main", table)?;
+            if source.is_empty() {
+                continue;
+            }
+            let existing: i64 = tx
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {ACCOUNTS_SCHEMA}.{table}"),
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
+            if existing > 0 {
+                // Only an operator can have put rows here before the import;
+                // theirs win and the legacy table is not merged in.
+                tracing::warn!(
+                    table,
+                    existing,
+                    "Accounts table already has rows; not importing it from audit.db"
+                );
+                continue;
+            }
+            let columns = table_columns(&tx, ACCOUNTS_SCHEMA, table)?
+                .into_iter()
+                .filter(|column| source.contains(column))
+                .map(|column| format!("\"{column}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // A plain INSERT: a row that does not fit fails the whole import
+            // (and the start) instead of being silently skipped.
+            let copied = tx
+                .execute(
+                    &format!(
+                        "INSERT INTO {ACCOUNTS_SCHEMA}.{table} ({columns})
+                         SELECT {columns} FROM main.{table}"
+                    ),
+                    [],
+                )
+                .map_err(|e| {
+                    AuditError::DatabaseError(format!(
+                        "importing {table} from audit.db into the accounts database: {e}"
+                    ))
+                })?;
+            tracing::info!(
+                table,
+                copied,
+                "Imported legacy audit.db rows into the accounts database"
+            );
+        }
+        tx.execute(
+            &format!("INSERT INTO {ACCOUNTS_SCHEMA}.migrations (name, applied_at) VALUES (?1, ?2)"),
+            params![LEGACY_IMPORT_MIGRATION, Utc::now().to_rfc3339()],
+        )
+        .map_err(db)?;
+    }
+    tx.commit().map_err(db)
 }
 
 fn notify_observer(observer: &OnceLock<ResponseObserver>, response: &Response) {
@@ -95,14 +258,14 @@ fn apply_op(conn: &Connection, op: &WriteOp) -> Result<(), AuditError> {
             .map_err(db),
         WriteOp::TouchUser { id, email, at } => conn
             .execute(
-                "UPDATE users SET last_seen_at = ?1, email = COALESCE(?2, email) WHERE id = ?3",
+                "UPDATE accounts.users SET last_seen_at = ?1, email = COALESCE(?2, email) WHERE id = ?3",
                 params![at, email, id],
             )
             .map(drop)
             .map_err(db),
         WriteOp::TouchApiKey { id, at } => conn
             .execute(
-                "UPDATE api_keys SET last_used_at = ?1 WHERE id = ?2",
+                "UPDATE accounts.api_keys SET last_used_at = ?1 WHERE id = ?2",
                 params![at, id],
             )
             .map(drop)
@@ -223,19 +386,34 @@ pub struct RequestBodies {
 }
 
 impl AuditLogger {
+    /// Open the audit database at `database_url` with the accounts database
+    /// at its default location (`accounts.db` in the same directory).
     pub fn new(database_url: &str) -> Result<Self, AuditError> {
+        Self::open(database_url, None)
+    }
+
+    /// Open the audit database (request/response logs and metrics) and the
+    /// accounts database (users, API keys, runners). `accounts_url` defaults
+    /// to `accounts.db` beside the audit database.
+    pub fn open(database_url: &str, accounts_url: Option<&str>) -> Result<Self, AuditError> {
         // Parse sqlite: prefix if present
         let path = database_url.strip_prefix("sqlite:").unwrap_or(database_url);
+        let accounts_path = resolve_accounts_path(path, accounts_url)?;
 
         // Create parent directories if needed
-        if let Some(parent) = Path::new(path).parent() {
-            std::fs::create_dir_all(parent).map_err(|e| AuditError::IoError(e.to_string()))?;
+        for file in [path, accounts_path.as_str()] {
+            if is_memory(file) {
+                continue;
+            }
+            if let Some(parent) = Path::new(file).parent() {
+                std::fs::create_dir_all(parent).map_err(|e| AuditError::IoError(e.to_string()))?;
+            }
         }
 
-        let conn = open_connection(path)?;
+        let mut conn = open_connection(path, &accounts_path)?;
 
-        // Create users table
-        super::schema::create_table(&conn, "users")?;
+        // Users, API keys and runners live in the accounts database (see
+        // bootstrap_accounts); a legacy audit.db keeps its old copies.
 
         // Create requests table
         super::schema::create_table(&conn, "requests")?;
@@ -262,37 +440,12 @@ impl AuditLogger {
             [],
         );
 
-        // Create API keys table
-        super::schema::create_table(&conn, "api_keys")?;
-
-        // Migration: store retrievable API key secrets for keys created after this migration.
-        let _ = conn.execute("ALTER TABLE api_keys ADD COLUMN plaintext_key TEXT", []);
-        // Migration: existing keys remain class-only until an administrator
-        // explicitly grants additional roles.
-        let _ = conn.execute(
-            "ALTER TABLE api_keys ADD COLUMN roles TEXT NOT NULL DEFAULT '[]'",
-            [],
-        );
-
         // Create indexes
         super::schema::create_index(&conn, "requests", "idx_requests_timestamp", "timestamp")?;
 
         super::schema::create_index(&conn, "requests", "idx_requests_user_id", "user_id")?;
 
         super::schema::create_index(&conn, "responses", "idx_responses_request_id", "request_id")?;
-
-        // Create runners table for persistent runner tracking
-        super::schema::create_table(&conn, "runners")?;
-
-        // Migration: add available_models column if it doesn't exist
-        let _ = conn.execute("ALTER TABLE runners ADD COLUMN available_models TEXT", []); // Ignore error if column already exists
-                                                                                          // Migration: persist the per-runner dispatch state. Existing runners
-                                                                                          // keep their historical behaviour (enabled) until an administrator
-                                                                                          // changes them.
-        let _ = conn.execute(
-            "ALTER TABLE runners ADD COLUMN state TEXT NOT NULL DEFAULT 'enabled'",
-            [],
-        );
 
         // Migration: add model_class column to responses
         let _ = conn.execute("ALTER TABLE responses ADD COLUMN model_class TEXT", []);
@@ -314,14 +467,20 @@ impl AuditLogger {
 
         super::schema::migrate_request_attribution(&conn)?;
 
-        tracing::info!("Audit logger initialized with database: {}", path);
+        bootstrap_accounts(&mut conn)?;
+
+        tracing::info!(
+            "Audit logger initialized with database: {} (accounts: {})",
+            path,
+            accounts_path
+        );
 
         let response_observer = Arc::new(OnceLock::new());
         let (fast, writer) = if is_memory(path) {
             (None, None)
         } else {
             let (tx, rx) = mpsc::channel();
-            let writer_conn = open_connection(path)?;
+            let writer_conn = open_connection(path, &accounts_path)?;
             // Request ids are random UUIDs, so inserts touch scattered index
             // pages of a very large file; keep more of them cached.
             writer_conn
@@ -332,7 +491,10 @@ impl AuditLogger {
                 .name("audit-writer".into())
                 .spawn(move || run_writer(writer_conn, rx, observer))
                 .map_err(|e| AuditError::IoError(e.to_string()))?;
-            (Some(Mutex::new(open_connection(path)?)), Some(tx))
+            (
+                Some(Mutex::new(open_connection(path, &accounts_path)?)),
+                Some(tx),
+            )
         };
 
         Ok(Self {
@@ -397,7 +559,7 @@ impl AuditLogger {
             let conn = self.read_conn()?;
             let existing: Option<(String, Option<String>, String, bool)> = conn
                 .query_row(
-                    "SELECT id, email, created_at, is_enabled FROM users WHERE id = ?1",
+                    "SELECT id, email, created_at, is_enabled FROM accounts.users WHERE id = ?1",
                     params![user_id],
                     |row| {
                         Ok((
@@ -428,7 +590,7 @@ impl AuditLogger {
                 }
                 None => {
                     conn.execute(
-                        "INSERT INTO users (id, email, created_at, last_seen_at, is_enabled) VALUES (?1, ?2, ?3, ?4, 1)",
+                        "INSERT INTO accounts.users (id, email, created_at, last_seen_at, is_enabled) VALUES (?1, ?2, ?3, ?4, 1)",
                         params![user_id, email, now.to_rfc3339(), now.to_rfc3339()],
                     )
                     .map_err(db)?;
@@ -781,7 +943,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         let total_users: i64 = conn
-            .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM accounts.users", [], |row| row.get(0))
             .unwrap_or(0);
 
         let total_requests: i64 = conn
@@ -865,7 +1027,7 @@ impl AuditLogger {
             .prepare(
                 "SELECT u.id, u.email, u.created_at, u.last_seen_at, u.is_enabled,
                     (SELECT COUNT(*) FROM requests r WHERE r.user_id = u.id) as request_count
-             FROM users u
+             FROM accounts.users u
              ORDER BY u.last_seen_at DESC",
             )
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
@@ -1022,7 +1184,7 @@ impl AuditLogger {
                     resp.runner_id, COALESCE(resp.wol_sent, 0), r.source_app,
                     r.auth_method, r.api_key_id, r.api_key_name, r.user_agent, r.peer_ip, r.proxy_request_id
              FROM requests r
-             LEFT JOIN users u ON u.id = r.user_id
+             LEFT JOIN accounts.users u ON u.id = r.user_id
              LEFT JOIN responses resp ON resp.request_id = r.id
              {}
              ORDER BY r.timestamp DESC, r.rowid DESC
@@ -1087,7 +1249,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
         const WINDOW: &str = "FROM requests r
              LEFT JOIN responses resp ON resp.request_id = r.id
-             LEFT JOIN users u ON u.id = r.user_id
+             LEFT JOIN accounts.users u ON u.id = r.user_id
              WHERE julianday(r.timestamp) >= julianday(?1)";
 
         let (requests, completed, failed, tokens_prompt, tokens_completion): (i64, i64, i64, i64, i64) = conn
@@ -1170,7 +1332,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         conn.execute(
-            "UPDATE users SET is_enabled = 1 WHERE id = ?1",
+            "UPDATE accounts.users SET is_enabled = 1 WHERE id = ?1",
             params![user_id],
         )
         .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
@@ -1186,7 +1348,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         conn.execute(
-            "UPDATE users SET is_enabled = 0 WHERE id = ?1",
+            "UPDATE accounts.users SET is_enabled = 0 WHERE id = ?1",
             params![user_id],
         )
         .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
@@ -1196,12 +1358,25 @@ impl AuditLogger {
 
     // ==================== API Key Management ====================
 
-    /// Create a new API key. Returns the plaintext key (only shown once).
+    /// Create a new API key with the default storage (hashed only). Returns the
+    /// plaintext key, which is not stored.
     pub fn create_api_key(
         &self,
         user_id: &str,
         name: &str,
         roles: &[String],
+    ) -> Result<(ApiKey, String), AuditError> {
+        self.create_api_key_with_storage(user_id, name, roles, ApiKeyStorage::default())
+    }
+
+    /// Create a new API key with the chosen storage. Returns the plaintext
+    /// key; for [`ApiKeyStorage::HashedOnly`] this is the only time it exists.
+    pub fn create_api_key_with_storage(
+        &self,
+        user_id: &str,
+        name: &str,
+        roles: &[String],
+        storage: ApiKeyStorage,
     ) -> Result<(ApiKey, String), AuditError> {
         use sha2::{Digest, Sha256};
 
@@ -1225,16 +1400,24 @@ impl AuditLogger {
             serde_json::to_string(roles).map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         conn.execute(
-            "INSERT INTO api_keys (id, key_hash, plaintext_key, user_id, name, roles, created_at, revoked)
+            "INSERT INTO accounts.api_keys (id, key_hash, plaintext_key, user_id, name, roles, created_at, revoked)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
-            params![id, key_hash, plaintext_key, user_id, name, roles_json, now],
+            params![
+                id,
+                key_hash,
+                storage.stores_plaintext().then_some(&plaintext_key),
+                user_id,
+                name,
+                roles_json,
+                now
+            ],
         )
         .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         // Get user email for the response
         let user_email: Option<String> = conn
             .query_row(
-                "SELECT email FROM users WHERE id = ?1",
+                "SELECT email FROM accounts.users WHERE id = ?1",
                 params![user_id],
                 |row| row.get(0),
             )
@@ -1250,7 +1433,7 @@ impl AuditLogger {
             created_at: now,
             last_used_at: None,
             revoked: false,
-            secret_available: true,
+            secret_available: storage.stores_plaintext(),
         };
 
         Ok((api_key, plaintext_key))
@@ -1287,8 +1470,8 @@ impl AuditLogger {
         let result: Result<(String, String, Option<String>, String, String), _> =
             self.read_conn()?.query_row(
                 "SELECT ak.id, ak.user_id, u.email, ak.roles, ak.name
-                 FROM api_keys ak
-                 LEFT JOIN users u ON u.id = ak.user_id
+                 FROM accounts.api_keys ak
+                 LEFT JOIN accounts.users u ON u.id = ak.user_id
                  WHERE ak.key_hash = ?1 AND ak.revoked = 0",
                 params![key_hash],
                 |row| {
@@ -1332,8 +1515,8 @@ impl AuditLogger {
 
         let mut stmt = conn.prepare(
             "SELECT ak.id, ak.key_hash, ak.user_id, u.email, ak.name, ak.roles, ak.created_at, ak.last_used_at, ak.revoked, ak.plaintext_key IS NOT NULL
-             FROM api_keys ak
-             LEFT JOIN users u ON u.id = ak.user_id
+             FROM accounts.api_keys ak
+             LEFT JOIN accounts.users u ON u.id = ak.user_id
              ORDER BY ak.created_at DESC"
         ).map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
@@ -1381,7 +1564,7 @@ impl AuditLogger {
 
         let rows_affected = conn
             .execute(
-                "UPDATE api_keys SET roles = ?1 WHERE id = ?2 AND revoked = 0",
+                "UPDATE accounts.api_keys SET roles = ?1 WHERE id = ?2 AND revoked = 0",
                 params![roles_json, key_id],
             )
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
@@ -1397,7 +1580,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         match conn.query_row(
-            "SELECT plaintext_key FROM api_keys WHERE id = ?1 AND revoked = 0",
+            "SELECT plaintext_key FROM accounts.api_keys WHERE id = ?1 AND revoked = 0",
             params![key_id],
             |row| row.get(0),
         ) {
@@ -1416,7 +1599,7 @@ impl AuditLogger {
 
         let rows_affected = conn
             .execute(
-                "UPDATE api_keys SET revoked = 1 WHERE id = ?1",
+                "UPDATE accounts.api_keys SET revoked = 1 WHERE id = ?1",
                 params![key_id],
             )
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
@@ -1491,6 +1674,28 @@ pub struct ValidatedApiKey {
     pub roles: Vec<String>,
     pub key_id: String,
     pub key_name: String,
+}
+
+/// How a new API key is stored. The SHA-256 hash is always stored (it is
+/// what requests are authenticated against); `Retrievable` also keeps the
+/// plaintext so administrators can show the key again later, `HashedOnly`
+/// never stores it, so the key is shown once at creation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyStorage {
+    /// Hash and plaintext (the behaviour of every key created since
+    /// retrievable secrets were introduced, until hashed-only became the default).
+    Retrievable,
+    /// Hash only; the plaintext is returned once and then discarded (default:
+    /// the accounts database is backed up, so stored plaintext would be too).
+    #[default]
+    HashedOnly,
+}
+
+impl ApiKeyStorage {
+    pub fn stores_plaintext(self) -> bool {
+        self == Self::Retrievable
+    }
 }
 
 /// API key for programmatic access.
@@ -1589,7 +1794,7 @@ impl AuditLogger {
         let models_json = available_models.map(|m| serde_json::to_string(m).unwrap_or_default());
 
         conn.execute(
-            "INSERT INTO runners (id, name, mac_address, machine_type, last_seen_at, available_models)
+            "INSERT INTO accounts.runners (id, name, mac_address, machine_type, last_seen_at, available_models)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -1616,7 +1821,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         let result = conn.query_row(
-            "SELECT id, name, mac_address, machine_type, last_seen_at, available_models, state FROM runners WHERE id = ?1",
+            "SELECT id, name, mac_address, machine_type, last_seen_at, available_models, state FROM accounts.runners WHERE id = ?1",
             params![id],
             |row| {
                 let models_json: Option<String> = row.get(5)?;
@@ -1650,7 +1855,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, name, mac_address, machine_type, last_seen_at, available_models, state FROM runners ORDER BY last_seen_at DESC"
+            "SELECT id, name, mac_address, machine_type, last_seen_at, available_models, state FROM accounts.runners ORDER BY last_seen_at DESC"
         ).map_err(|e| AuditError::DatabaseError(e.to_string()))?;
 
         let rows = stmt
@@ -1687,7 +1892,7 @@ impl AuditLogger {
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
         let changed = conn
             .execute(
-                "UPDATE runners SET state = ?1 WHERE id = ?2",
+                "UPDATE accounts.runners SET state = ?1 WHERE id = ?2",
                 params![state.as_str(), id],
             )
             .map_err(|e| AuditError::DatabaseError(e.to_string()))?;
@@ -1874,7 +2079,7 @@ mod tests {
     }
 
     #[test]
-    fn test_existing_api_keys_table_gets_roles_migration() {
+    fn legacy_api_keys_without_roles_are_imported_with_the_default_roles() {
         let dir = tempfile::tempdir().unwrap();
         let test_db_path = dir.path().join("audit.db").to_str().unwrap().to_string();
         let conn = Connection::open(&test_db_path).unwrap();
@@ -1892,18 +2097,46 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO api_keys (id, key_hash, user_id, name, created_at)
+             VALUES ('k', 'h', 'u', 'old', 'then')",
+            [],
+        )
+        .unwrap();
         drop(conn);
 
         let logger = AuditLogger::new(&test_db_path).unwrap();
         let conn = logger.conn.lock().unwrap();
         let roles: String = conn
             .query_row(
-                "SELECT dflt_value FROM pragma_table_info('api_keys') WHERE name = 'roles'",
+                "SELECT dflt_value FROM pragma_table_info('api_keys', 'accounts') WHERE name = 'roles'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(roles, "'[]'");
+        let imported: String = conn
+            .query_row(
+                "SELECT roles FROM accounts.api_keys WHERE id = 'k'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported, "[]");
+        // The legacy table itself is left as it was.
+        assert_eq!(
+            table_columns(&conn, "main", "api_keys").unwrap(),
+            [
+                "id",
+                "key_hash",
+                "plaintext_key",
+                "user_id",
+                "name",
+                "created_at",
+                "last_used_at",
+                "revoked"
+            ]
+        );
         drop(conn);
         drop(logger);
     }
@@ -2875,7 +3108,9 @@ mod tests {
             .unwrap();
 
         let roles = vec!["model:specific".to_string()];
-        let (key, secret) = logger.create_api_key(&user.id, "Test Key", &roles).unwrap();
+        let (key, secret) = logger
+            .create_api_key_with_storage(&user.id, "Test Key", &roles, ApiKeyStorage::Retrievable)
+            .unwrap();
 
         assert!(!key.id.is_empty());
         assert_eq!(key.user_id, "user123");
@@ -2893,11 +3128,25 @@ mod tests {
     }
 
     #[test]
+    fn test_create_api_key_defaults_to_hashed_only() {
+        let logger = create_test_logger();
+        let user = logger.find_or_create_user("user123", None).unwrap();
+
+        let (key, secret) = logger.create_api_key(&user.id, "Test Key", &[]).unwrap();
+        assert!(secret.starts_with("sk-"));
+        assert!(!key.secret_available);
+        assert_eq!(logger.get_api_key_secret(&key.id).unwrap(), None);
+        assert!(logger.validate_api_key(&secret).unwrap().is_some());
+    }
+
+    #[test]
     fn test_get_api_key_secret_revoked() {
         let logger = create_test_logger();
         let user = logger.find_or_create_user("user123", None).unwrap();
 
-        let (key, _) = logger.create_api_key(&user.id, "Test Key", &[]).unwrap();
+        let (key, _) = logger
+            .create_api_key_with_storage(&user.id, "Test Key", &[], ApiKeyStorage::Retrievable)
+            .unwrap();
         assert!(logger.get_api_key_secret(&key.id).unwrap().is_some());
 
         let revoked = logger.revoke_api_key(&key.id).unwrap();
@@ -3285,8 +3534,325 @@ mod tests {
             .conn
             .lock()
             .unwrap()
-            .query_row("SELECT last_used_at FROM api_keys", [], |row| row.get(0))
+            .query_row("SELECT last_used_at FROM accounts.api_keys", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert!(last_used.is_some());
+    }
+
+    // ==================== Accounts database ====================
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    fn table_names(conn: &Connection) -> Vec<String> {
+        conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    }
+
+    /// A pre-split audit.db holding identity rows and one logged request.
+    fn legacy_audit_db(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        crate::audit::legacy_bootstrap_tests::bootstrap(&conn).unwrap();
+        crate::audit::schema::migrate_request_attribution(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, email, created_at, last_seen_at, is_enabled)
+                 VALUES ('alice', 'alice@example.com', '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 1),
+                        ('bob', NULL, '2026-01-01T00:00:00+00:00', '2026-01-03T00:00:00+00:00', 0);
+             INSERT INTO api_keys (id, key_hash, plaintext_key, user_id, name, roles, created_at, last_used_at, revoked)
+                 VALUES ('k-retrievable', 'hash-1', 'sk-legacy-plaintext', 'alice', 'one', '[\"model:class\"]', '2026-01-01T00:00:00+00:00', NULL, 0),
+                        ('k-hashed', 'hash-2', NULL, 'alice', 'two', '[]', '2026-01-02T00:00:00+00:00', '2026-01-04T00:00:00+00:00', 0),
+                        ('k-revoked', 'hash-3', 'sk-revoked', 'bob', 'three', '[]', '2026-01-03T00:00:00+00:00', NULL, 1);
+             INSERT INTO runners (id, name, mac_address, machine_type, last_seen_at, available_models, state)
+                 VALUES ('r1', 'Runner 1', 'aa:bb:cc:dd:ee:ff', 'gpu', '2026-01-05T00:00:00+00:00', '[\"llama3:8b\"]', 'disabled');
+             INSERT INTO requests (id, timestamp, user_id, request_path, model)
+                 VALUES ('req-1', '2026-01-05T00:00:00+00:00', 'alice', '/v1/chat/completions', 'llama3:8b');",
+        )
+        .unwrap();
+    }
+
+    fn legacy_snapshot(path: &std::path::Path) -> Vec<String> {
+        let conn = Connection::open(path).unwrap();
+        ["users", "api_keys", "runners"]
+            .iter()
+            .flat_map(|table| {
+                conn.prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+                    .unwrap()
+                    .query_map([], |row| {
+                        let values = (0..row.as_ref().column_count())
+                            .map(|i| format!("{:?}", row.get_ref(i).unwrap()))
+                            .collect::<Vec<_>>();
+                        Ok(format!("{table}:{}", values.join("|")))
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fresh_install_creates_an_empty_accounts_database_beside_the_audit_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db").join("audit.db");
+        let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
+        assert!(logger.get_users_with_stats().unwrap().is_empty());
+        assert!(logger.list_api_keys().unwrap().is_empty());
+        assert!(logger.get_all_runners().unwrap().is_empty());
+        drop(logger);
+
+        let accounts = Connection::open(dir.path().join("db").join("accounts.db")).unwrap();
+        assert_eq!(
+            table_names(&accounts),
+            ["api_keys", "migrations", "runners", "users"]
+        );
+        assert_eq!(count(&accounts, "SELECT COUNT(*) FROM migrations"), 1);
+        let audit = Connection::open(&path).unwrap();
+        for table in ACCOUNT_TABLES {
+            assert!(!table_names(&audit).contains(&table.to_string()), "{table}");
+        }
+    }
+
+    #[test]
+    fn legacy_audit_rows_are_imported_and_still_join_with_the_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        legacy_audit_db(&path);
+        let before = legacy_snapshot(&path);
+
+        let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
+
+        let users = logger.get_users_with_stats().unwrap();
+        assert_eq!(users.len(), 2);
+        let alice = users.iter().find(|u| u.id == "alice").unwrap();
+        assert_eq!(alice.email.as_deref(), Some("alice@example.com"));
+        assert_eq!(alice.created_at, "2026-01-01T00:00:00+00:00");
+        assert_eq!(alice.request_count, 1);
+        assert!(!users.iter().find(|u| u.id == "bob").unwrap().is_enabled);
+
+        let keys = logger.list_api_keys().unwrap();
+        assert_eq!(keys.len(), 3);
+        let key = |id: &str| keys.iter().find(|k| k.id == id).unwrap().clone();
+        assert!(key("k-retrievable").secret_available);
+        assert_eq!(key("k-retrievable").roles, ["model:class"]);
+        assert_eq!(
+            key("k-retrievable").user_email.as_deref(),
+            Some("alice@example.com")
+        );
+        assert!(!key("k-hashed").secret_available);
+        assert_eq!(
+            key("k-hashed").last_used_at.as_deref(),
+            Some("2026-01-04T00:00:00+00:00")
+        );
+        assert!(key("k-revoked").revoked);
+        assert_eq!(
+            logger
+                .get_api_key_secret("k-retrievable")
+                .unwrap()
+                .as_deref(),
+            Some("sk-legacy-plaintext")
+        );
+        assert_eq!(logger.get_api_key_secret("k-hashed").unwrap(), None);
+
+        let runner = logger.get_runner("r1").unwrap().unwrap();
+        assert_eq!(runner.state, RunnerState::Disabled);
+        assert_eq!(runner.mac_address.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(runner.available_models, ["llama3:8b"]);
+
+        // Cross-database reads: request history and stats see the users.
+        let (requests, _) = logger.get_requests_paginated(None, None, 1, 10).unwrap();
+        assert_eq!(requests[0].user_email.as_deref(), Some("alice@example.com"));
+        let summary = logger
+            .get_activity_summary("2026-01-01T00:00:00+00:00", 5)
+            .unwrap();
+        assert_eq!(summary.top_origins[0].kind, "user");
+        assert_eq!(summary.top_origins[0].label, "alice@example.com");
+        assert_eq!(logger.get_stats().unwrap().total_users, 2);
+        drop(logger);
+
+        // The legacy tables are neither changed nor dropped.
+        assert_eq!(legacy_snapshot(&path), before);
+    }
+
+    #[test]
+    fn reopening_does_not_import_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        legacy_audit_db(&path);
+        {
+            let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
+            assert!(logger.revoke_api_key("k-retrievable").unwrap());
+            logger.find_or_create_user("carol", None).unwrap();
+            logger.set_runner_state("r1", RunnerState::Enabled).unwrap();
+        }
+        // Rows written to the legacy tables afterwards (e.g. by an older
+        // image during a rollback) are not picked up by a later start.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO users (id, created_at, last_seen_at) VALUES ('legacy-late', 'x', 'x')",
+                [],
+            )
+            .unwrap();
+
+        for _ in 0..2 {
+            let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
+            let users = logger.get_users_with_stats().unwrap();
+            let mut ids: Vec<_> = users.iter().map(|u| u.id.as_str()).collect();
+            ids.sort();
+            assert_eq!(ids, ["alice", "bob", "carol"]);
+            let keys = logger.list_api_keys().unwrap();
+            assert_eq!(keys.len(), 3);
+            assert!(
+                keys.iter()
+                    .find(|k| k.id == "k-retrievable")
+                    .unwrap()
+                    .revoked
+            );
+            assert_eq!(
+                logger.get_runner("r1").unwrap().unwrap().state,
+                RunnerState::Enabled
+            );
+        }
+        let accounts = Connection::open(dir.path().join("accounts.db")).unwrap();
+        assert_eq!(count(&accounts, "SELECT COUNT(*) FROM migrations"), 1);
+    }
+
+    #[test]
+    fn failed_import_leaves_the_accounts_database_unimported_and_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT, created_at TEXT NOT NULL,
+                                     last_seen_at TEXT NOT NULL, is_enabled INTEGER NOT NULL DEFAULT 1);
+                 INSERT INTO users (id, created_at, last_seen_at) VALUES ('alice', 'x', 'x');
+                 -- A runners table without the NOT NULL name column cannot be copied.
+                 CREATE TABLE runners (id TEXT PRIMARY KEY, last_seen_at TEXT NOT NULL);
+                 INSERT INTO runners VALUES ('r1', 'x');",
+            )
+            .unwrap();
+        }
+        assert!(AuditLogger::new(path.to_str().unwrap()).is_err());
+        {
+            let accounts = Connection::open(dir.path().join("accounts.db")).unwrap();
+            // Nothing from the failed transaction is left behind.
+            for table in ["users", "migrations"] {
+                let exists = count(
+                    &accounts,
+                    &format!("SELECT COUNT(*) FROM sqlite_master WHERE name = '{table}'"),
+                );
+                if exists == 1 {
+                    assert_eq!(
+                        count(&accounts, &format!("SELECT COUNT(*) FROM {table}")),
+                        0
+                    );
+                }
+            }
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE runners;
+             CREATE TABLE runners (id TEXT PRIMARY KEY, name TEXT NOT NULL, last_seen_at TEXT NOT NULL);
+             INSERT INTO runners VALUES ('r1', 'Runner 1', 'x');",
+        )
+        .unwrap();
+        drop(conn);
+        let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(logger.get_users_with_stats().unwrap().len(), 1);
+        let runner = logger.get_runner("r1").unwrap().unwrap();
+        assert_eq!(runner.name, "Runner 1");
+        // Columns the old table lacked take their defaults.
+        assert_eq!(runner.state, RunnerState::Enabled);
+    }
+
+    #[test]
+    fn accounts_database_path_is_configurable() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = dir.path().join("logs").join("audit.db");
+        let accounts = dir.path().join("state").join("identity.sqlite");
+        let logger = AuditLogger::open(
+            &format!("sqlite:{}", audit.display()),
+            Some(&format!("sqlite:{}", accounts.display())),
+        )
+        .unwrap();
+        logger.find_or_create_user("u", None).unwrap();
+        drop(logger);
+        let conn = Connection::open(&accounts).unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM users"), 1);
+        assert!(!dir.path().join("logs").join("accounts.db").exists());
+    }
+
+    #[test]
+    fn accounts_database_path_is_validated() {
+        assert_eq!(
+            resolve_accounts_path("/data/db/audit.db", None).unwrap(),
+            "/data/db/accounts.db"
+        );
+        assert_eq!(resolve_accounts_path(":memory:", None).unwrap(), ":memory:");
+        assert_eq!(
+            resolve_accounts_path("/data/db/audit.db", Some("sqlite:/backup/accounts.db")).unwrap(),
+            "/backup/accounts.db"
+        );
+        assert!(resolve_accounts_path("/data/db/audit.db", Some(":memory:")).is_err());
+        assert!(resolve_accounts_path("/data/db/audit.db", Some("/data/db/audit.db")).is_err());
+    }
+
+    #[test]
+    fn hashed_only_keys_store_no_plaintext_but_authenticate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
+        let user = logger.find_or_create_user("u", None).unwrap();
+        let (hashed, hashed_secret) = logger
+            .create_api_key_with_storage(&user.id, "hashed", &[], ApiKeyStorage::HashedOnly)
+            .unwrap();
+        let (retrievable, retrievable_secret) = logger
+            .create_api_key_with_storage(&user.id, "kept", &[], ApiKeyStorage::Retrievable)
+            .unwrap();
+        assert!(!hashed.secret_available);
+        assert!(retrievable.secret_available);
+        assert!(hashed_secret.starts_with("sk-"));
+        assert_eq!(logger.get_api_key_secret(&hashed.id).unwrap(), None);
+        assert_eq!(
+            logger.get_api_key_secret(&retrievable.id).unwrap(),
+            Some(retrievable_secret)
+        );
+        assert_eq!(
+            logger.validate_api_key(&hashed_secret).unwrap().unwrap().0,
+            "u"
+        );
+        let listed = logger.list_api_keys().unwrap();
+        assert!(
+            !listed
+                .iter()
+                .find(|k| k.id == hashed.id)
+                .unwrap()
+                .secret_available
+        );
+        drop(logger);
+
+        // The plaintext is nowhere on disk for the hashed-only key.
+        let conn = Connection::open(dir.path().join("accounts.db")).unwrap();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT plaintext_key FROM api_keys WHERE id = ?1",
+                params![hashed.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, None);
+        let default = ApiKeyStorage::default();
+        assert_eq!(default, ApiKeyStorage::HashedOnly);
     }
 }

@@ -39,6 +39,7 @@ async fn create_test_state() -> Result<Arc<AppState>, AuthError> {
         },
         database: simple_ai_backend::config::DatabaseConfig {
             url: ":memory:".to_string(),
+            accounts_url: None,
         },
         logging: simple_ai_backend::config::LoggingConfig {
             level: "info".to_string(),

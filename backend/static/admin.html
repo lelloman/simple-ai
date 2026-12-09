@@ -476,7 +476,7 @@
                                 </div>
 
                                 <div class="mb-4 rounded-md border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
-                                    New active API keys can be revealed from this page. Revoked keys are hidden.
+                                    Retrievable keys are stored with their plaintext and can be revealed again from this page. Hashed-only keys keep just a hash and are shown once, when created. Revoked keys are hidden.
                                 </div>
 
                                 <!-- Create API Key Form -->
@@ -489,6 +489,13 @@
                                         <input type="checkbox" id="api-key-model-specific" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
                                         Allow specific models
                                     </label>
+                                    <div class="pb-1">
+                                        <label for="api-key-storage" class="block text-sm font-medium text-gray-700">Storage</label>
+                                        <select id="api-key-storage" class="mt-1 block rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500 sm:text-sm border p-2">
+                                            <option value="hashed_only" selected>Hashed only (shown once)</option>
+                                            <option value="retrievable">Retrievable (can be shown again)</option>
+                                        </select>
+                                    </div>
                                     <button onclick="createApiKey()" class="inline-flex items-center rounded-md bg-primary-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-primary-500">
                                         Create Key
                                     </button>
@@ -496,7 +503,7 @@
 
                                 <!-- Show newly created key -->
                                 <div id="new-key-display" class="hidden mb-4 p-4 bg-yellow-50 border border-yellow-200 rounded-md">
-                                    <p class="text-sm font-medium text-yellow-800">Copy your API key now, or reveal it later from the active key list.</p>
+                                    <p id="new-key-hint" class="text-sm font-medium text-yellow-800">Copy your API key now, or reveal it later from the active key list.</p>
                                     <div class="mt-2 flex items-center space-x-2">
                                         <code id="new-key-value" class="flex-1 p-2 bg-white border rounded text-sm font-mono select-all"></code>
                                         <button onclick="copyApiKey()" class="px-3 py-2 bg-yellow-600 text-white rounded hover:bg-yellow-700 text-sm">Copy</button>
@@ -3627,7 +3634,7 @@
                                         <code id="api-key-secret-value-${escapeAttr(key.id)}" class="flex-1 min-w-0 overflow-x-auto whitespace-nowrap rounded border bg-gray-50 p-2 font-mono text-xs text-gray-900 select-all"></code>
                                         <button onclick="copyApiKeySecret('${escapeAttr(key.id)}')" class="shrink-0 rounded bg-gray-700 px-3 py-2 text-xs font-medium text-white hover:bg-gray-800">Copy</button>
                                     </div>
-                                ` : '<p class="mt-1 text-xs text-gray-400">Secret unavailable for this existing key.</p>'}
+                                ` : '<p class="mt-1 text-xs text-gray-400">Hashed only: the secret is not stored and cannot be shown again.</p>'}
                             </div>
                             <div class="flex shrink-0 items-center space-x-3">
                                 ${key.secret_available ? `<button id="api-key-toggle-${escapeAttr(key.id)}" onclick="toggleApiKeySecret('${escapeAttr(key.id)}')" class="text-sm text-primary-600 hover:text-primary-800">Show</button>` : ''}
@@ -3650,6 +3657,7 @@
 
             const name = document.getElementById('api-key-name').value.trim();
             const allowSpecificModels = document.getElementById('api-key-model-specific').checked;
+            const storage = document.getElementById('api-key-storage').value;
             if (!name) {
                 alert('Please enter a key name');
                 return;
@@ -3662,16 +3670,21 @@
                         user_id: selectedUserId,
                         name: name,
                         roles: allowSpecificModels ? ['model:specific'] : [],
+                        storage: storage,
                     }),
                 });
 
-                // Show the secret key (only shown once!)
+                // Show the secret key; for hashed-only keys this is the only time.
+                document.getElementById('new-key-hint').textContent = data.key?.secret_available !== false
+                    ? 'Copy your API key now, or reveal it later from the active key list.'
+                    : 'Copy your API key now: it is stored hashed only and will not be shown again.';
                 document.getElementById('new-key-value').textContent = data.secret;
                 document.getElementById('new-key-display').classList.remove('hidden');
 
                 // Clear the form
                 document.getElementById('api-key-name').value = '';
                 document.getElementById('api-key-model-specific').checked = false;
+                document.getElementById('api-key-storage').value = 'retrievable';
 
                 // Reload the list
                 await loadUserApiKeys();

@@ -429,9 +429,9 @@ async function route(req, res, url) {
     if (p === '/admin/api/keys' && m === 'POST') {
         const b = await readBody(req);
         const user = USERS.find(u => u.id === b.user_id);
-        const key = { id: uuid(), user_id: b.user_id, user_email: user?.email ?? null, name: b.name, roles: b.roles || [], created_at: iso(Date.now()), last_used_at: null, revoked: false, secret_available: true };
+        const key = { id: uuid(), user_id: b.user_id, user_email: user?.email ?? null, name: b.name, roles: b.roles || [], created_at: iso(Date.now()), last_used_at: null, revoked: false, secret_available: b.storage !== 'hashed_only' };
         KEYS.push(key);
-        return json(res, { ...key, secret: 'sk-mock-' + key.id.replace(/-/g, '') });
+        return json(res, { key, secret: 'sk-mock-' + key.id.replace(/-/g, '') });
     }
     if ((match = p.match(/^\/admin\/api\/keys\/([^/]+)\/secret$/))) return json(res, { secret: 'sk-mock-' + match[1].replace(/-/g, '') });
     if ((match = p.match(/^\/admin\/api\/keys\/([^/]+)$/))) {
