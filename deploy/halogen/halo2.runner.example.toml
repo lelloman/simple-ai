@@ -35,9 +35,6 @@ batch_size = 2
 log_server_output = true
 extra_args = ["--device", "Vulkan0", "--flash-attn", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-b", "2048", "-ub", "2048", "-t", "16", "--jinja"]
 
-[engines.llama_cpp.models."Qwen3.6-35B-A3B-MXFP4_MOE"]
-reasoning = { enabled = true, supported_efforts = ["none"], supports_thinking_budget = false }
-
 [engines.llama_cpp.models."gemma-3-4b-it-Q4_K_M"]
 parallel = 2
 
