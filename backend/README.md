@@ -151,9 +151,9 @@ Users without `model:specific` role default to `class:fast` if no model is speci
 Existing and newly created API keys are class-only by default. Administrators
 can grant or revoke `model:specific` independently for each active key.
 
-When creating a key, choose its storage: **retrievable** (default; the plaintext
-is stored so the key can be shown again) or **hashed only** (only the hash is
-stored; the key is shown once). See [API key storage](../docs/accounts-database.md#api-key-storage).
+When creating a key, choose its storage: **hashed only** (default; only the hash
+is stored and the key is shown once) or **retrievable** (the plaintext is stored
+too, so the key can be shown again, and is in every backup of `accounts.db`). See [API key storage](../docs/accounts-database.md#api-key-storage).
 
 ### Data files
 

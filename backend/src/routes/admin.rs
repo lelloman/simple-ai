@@ -810,9 +810,9 @@ struct CreateApiKeyRequest {
     name: String,
     #[serde(default)]
     roles: Vec<String>,
-    /// "retrievable" (default: hash and plaintext stored, the key can be
-    /// shown again) or "hashed_only" (only the hash is stored, the key is
-    /// shown once in this response).
+    /// "hashed_only" (default: only the hash is stored, the key is shown once
+    /// in this response) or "retrievable" (hash and plaintext stored, the key
+    /// can be shown again).
     #[serde(default)]
     storage: ApiKeyStorage,
 }
@@ -1867,10 +1867,10 @@ mod tests {
     }
 
     #[test]
-    fn create_api_key_request_defaults_to_retrievable_storage() {
+    fn create_api_key_request_defaults_to_hashed_only_storage() {
         let body: CreateApiKeyRequest =
             serde_json::from_str(r#"{"user_id":"u","name":"k"}"#).unwrap();
-        assert_eq!(body.storage, ApiKeyStorage::Retrievable);
+        assert_eq!(body.storage, ApiKeyStorage::HashedOnly);
         let body: CreateApiKeyRequest =
             serde_json::from_str(r#"{"user_id":"u","name":"k","storage":"hashed_only"}"#).unwrap();
         assert_eq!(body.storage, ApiKeyStorage::HashedOnly);

@@ -1358,8 +1358,8 @@ impl AuditLogger {
 
     // ==================== API Key Management ====================
 
-    /// Create a new retrievable API key (the default storage). Returns the
-    /// plaintext key.
+    /// Create a new API key with the default storage (hashed only). Returns the
+    /// plaintext key, which is not stored.
     pub fn create_api_key(
         &self,
         user_id: &str,
@@ -1684,10 +1684,11 @@ pub struct ValidatedApiKey {
 #[serde(rename_all = "snake_case")]
 pub enum ApiKeyStorage {
     /// Hash and plaintext (the behaviour of every key created since
-    /// retrievable secrets were introduced).
-    #[default]
+    /// retrievable secrets were introduced, until hashed-only became the default).
     Retrievable,
-    /// Hash only; the plaintext is returned once and then discarded.
+    /// Hash only; the plaintext is returned once and then discarded (default:
+    /// the accounts database is backed up, so stored plaintext would be too).
+    #[default]
     HashedOnly,
 }
 
@@ -3107,7 +3108,9 @@ mod tests {
             .unwrap();
 
         let roles = vec!["model:specific".to_string()];
-        let (key, secret) = logger.create_api_key(&user.id, "Test Key", &roles).unwrap();
+        let (key, secret) = logger
+            .create_api_key_with_storage(&user.id, "Test Key", &roles, ApiKeyStorage::Retrievable)
+            .unwrap();
 
         assert!(!key.id.is_empty());
         assert_eq!(key.user_id, "user123");
@@ -3125,11 +3128,25 @@ mod tests {
     }
 
     #[test]
+    fn test_create_api_key_defaults_to_hashed_only() {
+        let logger = create_test_logger();
+        let user = logger.find_or_create_user("user123", None).unwrap();
+
+        let (key, secret) = logger.create_api_key(&user.id, "Test Key", &[]).unwrap();
+        assert!(secret.starts_with("sk-"));
+        assert!(!key.secret_available);
+        assert_eq!(logger.get_api_key_secret(&key.id).unwrap(), None);
+        assert!(logger.validate_api_key(&secret).unwrap().is_some());
+    }
+
+    #[test]
     fn test_get_api_key_secret_revoked() {
         let logger = create_test_logger();
         let user = logger.find_or_create_user("user123", None).unwrap();
 
-        let (key, _) = logger.create_api_key(&user.id, "Test Key", &[]).unwrap();
+        let (key, _) = logger
+            .create_api_key_with_storage(&user.id, "Test Key", &[], ApiKeyStorage::Retrievable)
+            .unwrap();
         assert!(logger.get_api_key_secret(&key.id).unwrap().is_some());
 
         let revoked = logger.revoke_api_key(&key.id).unwrap();
@@ -3836,6 +3853,6 @@ mod tests {
             .unwrap();
         assert_eq!(stored, None);
         let default = ApiKeyStorage::default();
-        assert_eq!(default, ApiKeyStorage::Retrievable);
+        assert_eq!(default, ApiKeyStorage::HashedOnly);
     }
 }

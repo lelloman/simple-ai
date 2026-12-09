@@ -105,14 +105,16 @@ crash between them can at worst lose a `last_used_at`/`last_seen_at` update.
 
 Each key is created either:
 
-- `retrievable` (default): the SHA-256 hash and the plaintext are stored. An
+- `hashed_only` (default): only the hash is stored. The plaintext appears once,
+  in the creation response, and cannot be shown again.
+- `retrievable`: the SHA-256 hash and the plaintext are stored. An
   administrator can show the key again from the dashboard (or
-  `GET /admin/api/keys/{id}/secret`).
-- `hashed_only`: only the hash is stored. The plaintext appears once, in the
-  creation response, and cannot be shown again.
+  `GET /admin/api/keys/{id}/secret`). The plaintext is then also in every
+  backup of `accounts.db`.
 
 Choose it in the admin dashboard (API keys, **Storage**) or with
 `"storage": "retrievable" | "hashed_only"` in `POST /admin/api/keys`. Leaving it
-out keeps the previous behaviour, retrievable. Keys created before retrievable
+out creates a hashed-only key (before the accounts database, every new key was
+retrievable). Keys created before retrievable
 secrets existed already have no plaintext and stay that way; `secret_available`
 in `GET /admin/api/keys` tells the two kinds apart.
