@@ -85,7 +85,8 @@ Rust-based API gateway that provides OpenAI-compatible endpoints with authentica
 - [Async jobs](docs/async-jobs.md) and [deferred dispatch](docs/deferred-dispatch.md) to group work per model
 - OIDC JWT authentication via JWKS
 - Language detection (176 languages via FastText)
-- Full audit logging to SQLite
+- Full audit logging to SQLite, with users, API keys and runners in a separate
+  [accounts database](docs/accounts-database.md) for backups
 - Multi-runner orchestration via WebSocket
 - Prometheus metrics endpoint
 
@@ -223,9 +224,13 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 | `SIMPLEAI__OLLAMA__BASE_URL` | Ollama API URL | `http://localhost:11434` |
 | `SIMPLEAI__OIDC__ISSUER` | OIDC issuer URL | Required |
 | `SIMPLEAI__OIDC__AUDIENCE` | OIDC audience/client ID | Required |
-| `SIMPLEAI__DATABASE__URL` | SQLite database path | `sqlite:./data/audit.db` |
+| `SIMPLEAI__DATABASE__URL` | Audit database (request logs and metrics) | `sqlite:./data/audit.db` |
+| `SIMPLEAI__DATABASE__ACCOUNTS_URL` | Accounts database (users, API keys, runners): the file to back up | `accounts.db` beside the audit database |
 | `SIMPLEAI__CORS__ORIGINS` | CORS allowed origins | `*` |
 | `SIMPLEAI__LANGUAGE__MODEL_PATH` | FastText model path | `/data/lid.176.ftz` |
+
+Back up `accounts.db` (users, API keys, runners); `audit.db` holds only logs and
+metrics. See [accounts database](docs/accounts-database.md).
 
 ### Inference Runner Configuration
 

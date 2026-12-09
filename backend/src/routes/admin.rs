@@ -28,7 +28,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt as TokioStreamExt;
 
 use crate::audit::{
-    ApiKey, DashboardStats, ModelContextMetricRow, RequestWithResponse, UserWithStats,
+    ApiKey, ApiKeyStorage, DashboardStats, ModelContextMetricRow, RequestWithResponse,
+    UserWithStats,
 };
 use crate::gateway::{ModelQueueStats, RouterEventRecord, RouterStateSnapshot, RunnerEvent};
 use crate::runner_state::RunnerState;
@@ -809,6 +810,11 @@ struct CreateApiKeyRequest {
     name: String,
     #[serde(default)]
     roles: Vec<String>,
+    /// "retrievable" (default: hash and plaintext stored, the key can be
+    /// shown again) or "hashed_only" (only the hash is stored, the key is
+    /// shown once in this response).
+    #[serde(default)]
+    storage: ApiKeyStorage,
 }
 
 #[derive(Deserialize)]
@@ -862,7 +868,7 @@ async fn api_keys_create(
 
     let (key, secret) = state
         .audit_logger
-        .create_api_key(&user.id, &body.name, &roles)
+        .create_api_key_with_storage(&user.id, &body.name, &roles, body.storage)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(CreateApiKeyResponse { key, secret }))
@@ -1858,5 +1864,82 @@ mod tests {
 
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert!(error.1.contains("Unsupported API key role: admin"));
+    }
+
+    #[test]
+    fn create_api_key_request_defaults_to_retrievable_storage() {
+        let body: CreateApiKeyRequest =
+            serde_json::from_str(r#"{"user_id":"u","name":"k"}"#).unwrap();
+        assert_eq!(body.storage, ApiKeyStorage::Retrievable);
+        let body: CreateApiKeyRequest =
+            serde_json::from_str(r#"{"user_id":"u","name":"k","storage":"hashed_only"}"#).unwrap();
+        assert_eq!(body.storage, ApiKeyStorage::HashedOnly);
+        assert!(serde_json::from_str::<CreateApiKeyRequest>(
+            r#"{"user_id":"u","name":"k","storage":"plaintext"}"#
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn created_keys_honour_the_storage_choice() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/.well-known/openid-configuration"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"jwks_uri": format!("{}/jwks", server.uri())}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::from_str::<serde_json::Value>(include_str!(
+                        "../../tests/fixtures/test-oidc-jwks.json"
+                    ))
+                    .unwrap(),
+                ),
+            )
+            .mount(&server)
+            .await;
+        let mut config = crate::test_util::test_config();
+        config.oidc.issuer = server.uri();
+        let state = Arc::new(crate::test_util::create_test_state_with_config(config).await);
+        for (storage, retrievable) in [
+            (ApiKeyStorage::Retrievable, true),
+            (ApiKeyStorage::HashedOnly, false),
+        ] {
+            let Json(created) = api_keys_create(
+                State(state.clone()),
+                Json(CreateApiKeyRequest {
+                    user_id: "admin-created".into(),
+                    name: format!("{storage:?}"),
+                    roles: vec![],
+                    storage,
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(created.key.secret_available, retrievable);
+            let shown = api_key_secret(State(state.clone()), Path(created.key.id.clone())).await;
+            match shown {
+                Ok(Json(shown)) => {
+                    assert!(retrievable);
+                    assert_eq!(shown.secret, created.secret);
+                }
+                Err((status, _)) => {
+                    assert!(!retrievable);
+                    assert_eq!(status, StatusCode::NOT_FOUND);
+                }
+            }
+            // Either way the key authenticates.
+            assert!(state
+                .audit_logger
+                .validate_api_key(&created.secret)
+                .unwrap()
+                .is_some());
+        }
     }
 }

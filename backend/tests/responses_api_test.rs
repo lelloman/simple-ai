@@ -36,6 +36,7 @@ async fn create_test_state(
         },
         database: simple_ai_backend::config::DatabaseConfig {
             url: ":memory:".to_string(),
+            accounts_url: None,
         },
         logging: simple_ai_backend::config::LoggingConfig {
             level: "info".to_string(),

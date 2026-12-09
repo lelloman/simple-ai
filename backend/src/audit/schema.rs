@@ -228,9 +228,15 @@ fn table(name: &str) -> Result<TableSpec<'static>, DefinitionError> {
 }
 
 fn plan(spec: TableSpec<'static>) -> Result<CreationPlan, DefinitionError> {
+    plan_in("main", spec)
+}
+fn plan_in(
+    schema: &'static str,
+    spec: TableSpec<'static>,
+) -> Result<CreationPlan, DefinitionError> {
     create_plan(&SchemaSnapshot {
         namespace: "simple-ai/audit-bootstrap".into(),
-        database: id("main")?,
+        database: id(schema)?,
         version: 0,
         tables: vec![spec].into(),
     })
@@ -239,7 +245,18 @@ pub(super) fn create_table(
     conn: &rusqlite::Connection,
     name: &str,
 ) -> Result<(), super::sqlite::AuditError> {
-    let commands = plan(table(name).map_err(error)?).map_err(error)?;
+    create_table_in(conn, "main", name)
+}
+
+/// Create a bootstrap table in the given schema (`main` or an attached
+/// database such as `accounts`). Foreign keys stay unqualified, so they refer
+/// to tables of the same database file.
+pub(super) fn create_table_in(
+    conn: &rusqlite::Connection,
+    schema: &'static str,
+    name: &str,
+) -> Result<(), super::sqlite::AuditError> {
+    let commands = plan_in(schema, table(name).map_err(error)?).map_err(error)?;
     for command in commands.statements {
         conn.execute_batch(&command.replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
             .map_err(|e| super::sqlite::AuditError::DatabaseError(e.to_string()))?;
@@ -329,6 +346,25 @@ mod tests {
         all.into_iter().filter(|line| !is_added(line)).collect()
     }
 
+    /// Tables that moved from the audit database to the accounts database.
+    const ACCOUNT_TABLES: [&str; 3] = ["users", "api_keys", "runners"];
+
+    fn is_account_line(line: &str) -> bool {
+        ACCOUNT_TABLES
+            .iter()
+            .any(|table| line.starts_with(&format!("{table}:")))
+    }
+
+    /// Legacy metadata of the tables that stay in the audit database.
+    fn audit_part(lines: Vec<String>) -> Vec<String> {
+        lines.into_iter().filter(|l| !is_account_line(l)).collect()
+    }
+
+    /// Legacy metadata of the tables that moved to the accounts database.
+    fn accounts_part(lines: Vec<String>) -> Vec<String> {
+        lines.into_iter().filter(|l| is_account_line(l)).collect()
+    }
+
     #[test]
     fn shared_bootstrap_matches_legacy_metadata_and_defaults() {
         let legacy = Connection::open_in_memory().unwrap();
@@ -339,8 +375,18 @@ mod tests {
         let logger = AuditLogger::new(path.to_str().unwrap()).unwrap();
         drop(logger);
         let shared = Connection::open(&path).unwrap();
-        assert_eq!(legacy_metadata(&shared), metadata(&legacy));
-        for conn in [&legacy, &shared] {
+        // A fresh audit database no longer has the identity tables; the
+        // accounts database has them with the legacy definitions.
+        assert_eq!(legacy_metadata(&shared), audit_part(metadata(&legacy)));
+        let accounts = Connection::open(dir.path().join("accounts.db")).unwrap();
+        assert_eq!(
+            metadata(&accounts)
+                .into_iter()
+                .filter(|l| !l.starts_with("migrations:"))
+                .collect::<Vec<_>>(),
+            accounts_part(metadata(&legacy))
+        );
+        for conn in [&legacy, &accounts] {
             conn.execute(
                 "INSERT INTO users(id,created_at,last_seen_at) VALUES('u','now','now')",
                 [],
@@ -373,7 +419,7 @@ mod tests {
                 .unwrap(),
             83
         );
-        assert_eq!(legacy_metadata(&conn), metadata(&legacy));
+        assert_eq!(legacy_metadata(&conn), audit_part(metadata(&legacy)));
         drop(conn);
     }
 
@@ -417,7 +463,7 @@ mod tests {
         drop(shared);
         assert!(AuditLogger::new(path.to_str().unwrap()).is_err());
         let shared = Connection::open(&path).unwrap();
-        assert_eq!(metadata(&shared), metadata(&legacy));
+        assert_eq!(metadata(&shared), audit_part(metadata(&legacy)));
         assert_eq!(
             shared
                 .query_row(

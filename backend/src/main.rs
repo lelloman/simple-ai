@@ -45,7 +45,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let jwks_client = JwksClient::new(&config.oidc).await?;
     let ollama_client = OllamaClient::new(&config.ollama.base_url, &config.ollama.model);
-    let audit_logger = Arc::new(AuditLogger::new(&config.database.url)?);
+    let audit_logger = Arc::new(AuditLogger::open(
+        &config.database.url,
+        config.database.accounts_url.as_deref(),
+    )?);
 
     let mut lang_detector = fasttext::FastText::default();
     lang_detector

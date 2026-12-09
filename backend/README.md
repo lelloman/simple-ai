@@ -22,7 +22,8 @@ OpenAI-compatible API gateway that proxies requests to Ollama with OIDC authenti
 | `SIMPLEAI__OLLAMA__MODEL` | Default model for model:specific users | `llama3.2` |
 | `SIMPLEAI__OIDC__ISSUER` | OIDC issuer URL | Required |
 | `SIMPLEAI__OIDC__AUDIENCE` | OIDC audience/client ID | Required |
-| `SIMPLEAI__DATABASE__URL` | SQLite database path | `sqlite:./data/audit.db` |
+| `SIMPLEAI__DATABASE__URL` | Audit database (request logs and metrics) | `sqlite:./data/audit.db` |
+| `SIMPLEAI__DATABASE__ACCOUNTS_URL` | Accounts database (users, API keys, runners): the file to back up | `accounts.db` beside the audit database |
 | `SIMPLEAI__LOGGING__LEVEL` | Log level | `info` |
 | `SIMPLEAI__CORS__ORIGINS` | CORS allowed origins | `*` |
 | `SIMPLEAI__LANGUAGE__MODEL_PATH` | FastText model path | `/data/lid.176.ftz` |
@@ -149,6 +150,18 @@ the admin dashboard:
 Users without `model:specific` role default to `class:fast` if no model is specified.
 Existing and newly created API keys are class-only by default. Administrators
 can grant or revoke `model:specific` independently for each active key.
+
+When creating a key, choose its storage: **retrievable** (default; the plaintext
+is stored so the key can be shown again) or **hashed only** (only the hash is
+stored; the key is shown once). See [API key storage](../docs/accounts-database.md#api-key-storage).
+
+### Data files
+
+`audit.db` (`SIMPLEAI__DATABASE__URL`) holds request/response logs and metrics.
+`accounts.db` (`SIMPLEAI__DATABASE__ACCOUNTS_URL`, default beside `audit.db`)
+holds users, API keys and runners and is the file to back up. Upgrading from a
+single `audit.db` copies those tables over once on start, leaving the old ones in
+place. See [accounts database](../docs/accounts-database.md).
 
 ### Wake-on-Demand
 

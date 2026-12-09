@@ -27,7 +27,11 @@ additional_audiences = []
 # android_client_id = "your-simpleai-public-client-id"
 
 [database]
+# Request/response logs and metrics (large, pruned by retention; not backed up).
 url = "sqlite:./data/audit.db"
+# Users, API keys and runners: the file to back up. Defaults to accounts.db in
+# the same directory as the audit database. See docs/accounts-database.md.
+# accounts_url = "sqlite:./data/accounts.db"
 
 [logging]
 level = "info"

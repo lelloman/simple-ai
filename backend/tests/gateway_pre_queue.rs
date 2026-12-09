@@ -221,9 +221,10 @@ async fn concurrent_chat_requests_do_not_wait_on_a_stalled_audit_database() {
         count(&reader, "SELECT COUNT(*) FROM responses WHERE status = 200"),
         CONCURRENCY as i64
     );
+    let accounts = rusqlite::Connection::open(dir.path().join("accounts.db")).unwrap();
     assert!(
         count(
-            &reader,
+            &accounts,
             "SELECT COUNT(*) FROM api_keys WHERE last_used_at IS NOT NULL"
         ) >= 1
     );
