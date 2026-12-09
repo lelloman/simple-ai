@@ -262,3 +262,42 @@ Replacing the `qwen3.6-35b-a3b` slot needs:
   other models served by it);
 - the ggml-org Q4_K_M plus the MTP Q4_0 sidecar, with `--spec-draft-n-max 3`;
 - keeping the 3.6 files for rollback.
+
+## RTX 3090 and the production swap, 2026-12-09
+
+`run-rtx.sh` and `run-rtx-lazy.sh` ran on the RTX with the runner stopped. They use llama.cpp CUDA b13098
+(commit 7b9a6d7) built with `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/gcc-12`, because CUDA 12.2 rejects gcc 13.
+The model is Unsloth `UD-IQ4_XS` (32.0 GB) with its built-in MTP head. The profile follows
+github.com/blonestar/Qwen4-35B-A3B-Single-RTX-3090 ("agent"): all weights on the GPU, q4_0 KV, 128K
+context, `-ub 512`, MTP drafting 2 tokens.
+
+| Decode tok/s (same harness) | Qwen3.6 MXFP4 (previous production) | Qwen4, table in RAM | Qwen4, table lazily read from NVMe |
+|---|---:|---:|---:|
+| code / prose / json | 141.5 / 141.6 / 141.8 | 186.1 / 172.6 / 214.9 | 185.2 / 171.4 / 213.7 |
+| 17.1k prompt: prefill / decode | 5.5 s / 123.9 | 4.9 s / 171.7 | 4.9 s / 170.1 |
+| peak VRAM | 22.4 GB | 21.9 GB | 21.9 GB |
+| host RAM available | — | ~8 GB | ~26.5 GB |
+
+Lazy mode (`--load-mode mmap --lazy-mode on`) costs nothing measurable here and leaves RAM to the
+CPU engines, so production uses it. The file may have been partly page-cached from the previous run,
+so the first requests after a cold boot can be slower.
+
+Quality of `UD-IQ4_XS` on the same set (greedy + 1 sample): 94% / 97% auto-scored. Against the Halo
+Q4_K_M it lost one code item (group ordering) and one rounding item. It is still above Qwen3.6 (91% / 92%).
+
+**Production swap (done 2026-12-09):**
+- **RTX runner `~/config.toml`** (backup `config.toml.before-qwen4-20261209T131023`):
+  - `server_binary` is now `~/llama.cpp-qwen4/build/bin/llama-server`. The old `~/llama.cpp` (b9912) is kept.
+  - Smoke-tested on the new build: Qwen3.8-Cyber GGUF and Embedding-8B.
+  - Profile `[engines.llama_cpp.models."Qwen4-35B-A3B-UD-IQ4_XS"]`: `parallel = 1`,
+    `mtp = { draft_tokens = 2 }`, `default_effort = "none"`, and the flags above in `extra_args`
+    (they follow the engine-wide flags, so they win).
+  - Route `aliases = ["code:fast", "qwen4-35b-a3b"]`.
+  - `default_effort = "none"` is needed. The profile's `--reasoning on` overrides the global
+    `--reasoning off`, so without a default, requests that omit `reasoning_effort` think.
+- **Gateway:** `[models] fast = ["qwen4-35b-a3b", "Qwen4-35B-A3B-UD-IQ4_XS"]`. Edited in place to keep
+  the bind-mounted inode (backup `homelab-data/simple-ai/config.toml.pre-qwen4-*`), then the container
+  was restarted. Audit log: in the last 30 days nobody requested Qwen3.6 by name; only `code:fast`
+  and `class:fast`.
+- **Removed:** Qwen3.6 MXFP4 GGUF and MTP drafts on RTX, halo1 and halo2.
+- **Kept:** `Qwen3.6-35B-A3B-AWQ`, which still serves `class:tag` (vLLM; see Part B).
