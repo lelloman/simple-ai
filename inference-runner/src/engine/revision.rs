@@ -1,17 +1,33 @@
-//! Weight identity is computed during loading, never during inference or status polling.
+//! Weight identity is computed in the background after a load starts, never
+//! during inference or status polling. A model is served while its identity is
+//! still being computed; until then its revision is unknown (absent), which
+//! clients must already accept. Digests are cached in memory for the runner's
+//! lifetime, keyed by canonical path and file identity (size, mtime, ctime,
+//! inode), so reloading unchanged weights does not re-read them.
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 #[derive(Default)]
-pub struct Revisions(Mutex<HashMap<String, Option<String>>>);
+struct Entry {
+    /// Bumped on every load or clear, so a stale background hash never lands.
+    generation: u64,
+    revision: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Revisions(Arc<Mutex<HashMap<String, Entry>>>);
 impl Revisions {
     pub fn get(&self, id: &str) -> Option<String> {
-        self.0.lock().unwrap().get(id).cloned().flatten()
+        self.0
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|entry| entry.revision.clone())
     }
     pub fn attempted(&self, id: &str) -> bool {
         self.0.lock().unwrap().contains_key(id)
@@ -40,19 +56,67 @@ impl Revisions {
             );
         }
     }
+    /// Starts identifying the weights and returns without waiting for it.
     pub async fn load(&self, id: &str, path: &Path) {
-        let path = path.to_owned();
-        // Remove stale identity before a reload, including failed hashing attempts.
-        self.0.lock().unwrap().insert(id.into(), None);
-        match tokio::task::spawn_blocking(move || identity(&path)).await {
-            Ok(Ok(revision)) => {
-                self.0.lock().unwrap().insert(id.into(), Some(revision));
+        drop(self.start(id, path));
+    }
+    /// Clears any stale identity, then identifies `path` on a blocking thread.
+    /// The returned handle completes once the identity is recorded (or failed).
+    fn start(&self, id: &str, path: &Path) -> tokio::task::JoinHandle<()> {
+        let generation = {
+            let mut map = self.0.lock().unwrap();
+            let entry = map.entry(id.into()).or_default();
+            entry.generation += 1;
+            entry.revision = None;
+            entry.generation
+        };
+        let map = self.0.clone();
+        let (id, path) = (id.to_owned(), path.to_owned());
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            match tokio::task::spawn_blocking(move || identity(&path)).await {
+                Ok(Ok(revision)) => {
+                    let mut map = map.lock().unwrap();
+                    match map.get_mut(&id) {
+                        Some(entry) if entry.generation == generation => {
+                            tracing::info!(
+                                model = %id,
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                "Model weight identity ready"
+                            );
+                            entry.revision = Some(revision);
+                        }
+                        _ => tracing::debug!(model = %id, "Discarding superseded weight identity"),
+                    }
+                }
+                result => {
+                    tracing::warn!(model = %id, error = ?result, "Unable to identify model weights")
+                }
             }
-            result => {
-                tracing::warn!(model = id, error = ?result, "Unable to identify model weights")
-            }
+        })
+    }
+}
+/// Digests of files hashed by this process: canonical path -> (fingerprint, digest).
+fn digest_cache() -> &'static Mutex<HashMap<PathBuf, (String, String)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (String, String)>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+/// SHA-256 of `path`, reused from memory while the file identity is unchanged.
+/// Returns whether the digest was freshly computed.
+fn cached_hash_file(path: &Path) -> std::io::Result<(String, bool)> {
+    let key = path.canonicalize()?;
+    let stamp = fingerprint(&key)?;
+    if let Some((cached_stamp, digest)) = digest_cache().lock().unwrap().get(&key) {
+        if *cached_stamp == stamp {
+            return Ok((digest.clone(), false));
         }
     }
+    let digest = hash_file(&key)?;
+    digest_cache()
+        .lock()
+        .unwrap()
+        .insert(key, (stamp, digest.clone()));
+    Ok((digest, true))
 }
 fn hash_file(path: &Path) -> std::io::Result<String> {
     let stamp = fingerprint(path)?;
@@ -96,9 +160,12 @@ fn identity(path: &Path) -> std::io::Result<String> {
     if path.is_file() {
         let stamp = fingerprint(&path)?;
         let cache = PathBuf::from(format!("{}.simple-ai-sha256", path.display()));
-        let digest = hash_file(&path)?;
+        let (digest, fresh) = cached_hash_file(&path)?;
         if fingerprint(&path)? != stamp {
             return Err(std::io::Error::other("weights changed while hashing"));
+        }
+        if !fresh {
+            return Ok(digest);
         }
         // Atomic sidecar replacement. A read-only model directory does not prevent serving.
         let written = (|| -> std::io::Result<()> {
@@ -168,7 +235,7 @@ fn identity(path: &Path) -> std::io::Result<String> {
             .as_encoded_bytes();
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name);
-        hash.update(hash_file(&file)?.as_bytes());
+        hash.update(cached_hash_file(&file)?.0.as_bytes());
     }
     Ok(format!("{:x}", hash.finalize()))
 }
@@ -186,7 +253,14 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(identity(&path).unwrap(), first);
+        // An in-place rewrite of real weights spans timestamp ticks; model that here.
         std::fs::write(&path, b"xyz").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
         let second = identity(&path).unwrap();
         assert_ne!(second, first);
         assert_eq!(
@@ -211,15 +285,63 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("weights.gguf");
         std::fs::write(&path, b"weights").unwrap();
-        revisions.load("model", &path).await;
+        revisions.start("model", &path).await.unwrap();
         assert!(revisions.get("model").is_some());
         std::fs::remove_file(&path).unwrap();
-        revisions.load("model", &path).await;
+        revisions.start("model", &path).await.unwrap();
         assert_eq!(revisions.get("model"), None);
         assert!(revisions.attempted("model"));
         std::fs::write(&path, b"replacement").unwrap();
-        revisions.load("model", &path).await;
+        revisions.start("model", &path).await.unwrap();
         assert!(revisions.get("model").is_some());
+    }
+    #[tokio::test]
+    async fn load_returns_before_identity_and_clears_stale_revision() {
+        let revisions = Revisions::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weights.gguf");
+        std::fs::write(&path, b"weights").unwrap();
+        revisions.start("model", &path).await.unwrap();
+        let first = revisions.get("model").unwrap();
+        // A new load hides the previous identity until the new one is known.
+        let pending = revisions.start("model", &path);
+        assert_eq!(revisions.get("model"), None);
+        pending.await.unwrap();
+        assert_eq!(revisions.get("model"), Some(first));
+    }
+    #[tokio::test]
+    async fn superseded_identity_is_discarded() {
+        let revisions = Revisions::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.gguf"), dir.path().join("b.gguf"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let old = revisions.start("model", &a);
+        let new = revisions.start("model", &b);
+        old.await.unwrap();
+        new.await.unwrap();
+        assert_eq!(revisions.get("model"), Some(identity(&b).unwrap()));
+    }
+    #[test]
+    fn unchanged_file_is_not_rehashed_but_replacement_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.gguf");
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(cached_hash_file(&path).unwrap().1);
+        assert_eq!(
+            cached_hash_file(&path).unwrap(),
+            (identity(&path).unwrap(), false)
+        );
+        // Replace by rename: new inode, so the cached digest must not be reused.
+        let tmp = dir.path().join("new.tmp");
+        std::fs::write(&tmp, b"xyz").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let (digest, fresh) = cached_hash_file(&path).unwrap();
+        assert!(fresh);
+        assert_eq!(
+            digest,
+            "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282"
+        );
     }
     #[test]
     fn hf_snapshot_uses_commit() {
