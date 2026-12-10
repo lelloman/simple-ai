@@ -13,7 +13,7 @@ port = 8080
 
 [engines.llama_cpp]
 # Halo chat inference is dedicated to class:big / code:smart via Halogen.
-enabled = false
+enabled = true
 server_binary = "podman"
 server_args = [
   "run",
@@ -24,10 +24,12 @@ server_args = [
   "--security-opt", "label=disable",
   "--volume", "/home/lelloman/model-catalog:/home/lelloman/model-catalog:ro",
   "--volume", "/home/lelloman/.cache/huggingface/hub:/home/lelloman/.cache/huggingface/hub:ro",
-  "localhost/strix-qwen38-mtp:463c0f6",
-  "--server",
+  "--volume", "/home/lelloman/simple-ai-llama-models:/home/lelloman/simple-ai-llama-models:ro",
+  "--volume", "/home/lelloman/flash-next/rocmfpx/drafts:/home/lelloman/flash-next/rocmfpx/drafts:ro",
+  # llama.cpp b13119 (d26407674), the build used for the Qwen4 Halo eval
+  "ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:2ea67a1546a91ea653e87dec0d15710e53d6b299cda2619e490173c28c8abc82",
 ]
-model_dir = "/home/lelloman/model-catalog"
+model_dir = "/home/lelloman/simple-ai-llama-models"  # only what halo1 serves
 gpu_layers = 999
 startup_timeout_secs = 300
 max_servers = 1
@@ -38,8 +40,17 @@ extra_args = ["--device", "Vulkan0", "--flash-attn", "on", "-ctk", "q4_0", "-ctv
 [engines.llama_cpp.models."gemma-3-4b-it-Q4_K_M"]
 parallel = 2
 
+[engines.llama_cpp.models."Qwen4-35B-A3B-Q4_K_M"]
+# class:fast fallback for the RTX (2026-12-10, docs/evals/qwen4-35b-a3b). Draft head is a sidecar GGUF.
+reasoning = { enabled = true, supported_efforts = ["none"], default_effort = "none", supports_thinking_budget = false }
+context_size = 131072
+parallel = 1
+mtp = { draft_tokens = 3, gpu_layers = 999 }
+extra_args = ["-md", "/home/lelloman/flash-next/rocmfpx/drafts/mtp-Qwen4-35B-A3B-Q4_0.gguf",
+  "--spec-draft-device", "Vulkan0", "-ctkd", "q4_0", "-ctvd", "q4_0", "--no-context-shift"]
+
 [engines.audio_embeddings]
-enabled = true
+enabled = false  # halo1 serves only class:fast (2026-12-10)
 provider = "rustentia-audio"
 command = [
   "/home/lelloman/rustentia_musicfm/.venv_musicfm/bin/python",
@@ -107,10 +118,9 @@ reconnect_delay_secs = 5
 heartbeat_interval_secs = 30
 
 [aliases.mappings]
-"code:smart" = "qwen3.8-flash-next-uncensored-iq4xs"
 
 [engines.extraction]
-enabled = true
+enabled = false  # halo1 serves only class:fast (2026-12-10)
 command = ["/home/lelloman/.simple-ai-extraction/venv/bin/python", "/home/lelloman/simple-ai-extraction-provider.py"]
 model_id = "fastino/gliner2.5-multi-v1"
 revision = "235cf92d6d4318da9bfca0d08975c8fa7250d13b"
@@ -128,7 +138,7 @@ decisions = "gpu:0"
 llama_cpp = "gpu:0"
 
 [engines.decisions]
-enabled = true
+enabled = false  # halo1 serves only class:fast (2026-12-10)
 compose_command = ["podman", "compose"]
 compose_dir = "/home/lelloman/simple-ai-semantic/deploy/semantic-halo"
 base_url = "http://127.0.0.1:18040"
@@ -139,7 +149,7 @@ shutdown_timeout_secs = 60
 # Dedicated checkpoint; other engines remain available under the same GPU lease.
 [engines.halogen]
 model_path = "/home/lelloman/halogen-benchmark/models/Qwen3.8-Flash-Next-Uncensored.IQ4_XS.gguf"
-enabled = true
+enabled = false  # halo1 serves only class:fast (2026-12-10)
 base_url = "http://127.0.0.1:8731"
 service = "simple-ai-halogen.service"
 model_id = "qwen3.8-flash-next-uncensored-iq4xs"
@@ -150,6 +160,7 @@ batch_size = 4
 startup_timeout_secs = 180
 shutdown_timeout_secs = 90
 
-[model_routes."qwen3.8-flash-next-uncensored-iq4xs"]
-engine = "halogen"
-engine_model = "qwen3.8-flash-next-uncensored-iq4xs"
+[model_routes."Qwen4-35B-A3B-Q4_K_M"]
+engine = "llama_cpp"
+engine_model = "Qwen4-35B-A3B-Q4_K_M"
+aliases = ["qwen4-35b-a3b"]

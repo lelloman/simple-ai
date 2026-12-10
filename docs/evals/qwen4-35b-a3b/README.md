@@ -301,3 +301,49 @@ Q4_K_M it lost one code item (group ordering) and one rounding item. It is still
   and `class:fast`.
 - **Removed:** Qwen3.6 MXFP4 GGUF and MTP drafts on RTX, halo1 and halo2.
 - **Kept:** `Qwen3.6-35B-A3B-AWQ`, which still serves `class:tag` (vLLM; see Part B).
+
+## class:big traffic replayed on Qwen4, 2026-12-10
+
+In the last 30 days, `class:big` (Halogen Flash-Next on halo2) was 99.6% one
+client: pezzottify-embedding-sync. It runs a step-wise agent that matches catalog
+recordings to compositions, called nightly. Each request carries the whole research
+state and 6 tools, with temperature 0, thinking off and about 9k characters. 694
+request bodies were still in the audit log. 60 of them, evenly spaced by size, were
+replayed unchanged, one at a time, on each runner's local API: Flash-Next on halo2,
+and Qwen4 UD-IQ4_XS on the RTX (the class:fast profile). Responses were not logged,
+so the checks below use the prompt's own rules.
+
+| Per 60 steps | Flash-Next (halo2) | Qwen4 Q4_K_M (halo1, same hardware) | Qwen4 UD-IQ4_XS (RTX) |
+|---|---:|---:|---:|
+| median / p90 latency | 4.9 s / 6.4 s | 4.7 s / 9.8 s | 1.7 s / 3.9 s |
+| output tokens per step (mean) | 100 | 239 | 175 |
+| reply is neither a tool call nor bare JSON | 3 | 1 | 0 |
+| reply repeats a request already in `attempted_requests` | 32 | 22 | 22 |
+| IDs returned without a verified pair (forbidden) | 2 | 0 | 1 |
+
+The two models rarely picked the same action (0 identical calls). Neither
+violation count is low, so the pezzottify prompt or its state could be clearer
+about repeats. On the same Strix Halo hardware the two take about as long per
+step: Qwen4 generates about twice as fast per token but writes about twice as much
+(more tool calls batched per step), and llama.cpp reads prompts slowly on Halo.
+The 3× speedup comes from the RTX, where Flash-Next (98 GB) cannot run and Qwen4
+(21 GB) can. Rule-following is similar, slightly better for Qwen4; the sample
+cannot show which model knows the music better. The real measure is
+pezzottify's validated links per recording; an A/B run inside pezzottify should
+decide a switch to `class:fast`. Throughput note: the RTX profile has 1 slot and
+Halogen has 4, so concurrent clients should use `parallel` > 1 on the RTX first.
+
+## halo1 as the class:fast fallback, 2026-12-10
+
+- **halo1 runner:** serves only llama.cpp, with `Qwen4-35B-A3B-Q4_K_M` from a
+  dedicated model folder (`~/simple-ai-llama-models`). Halogen, extraction,
+  decisions and audio are disabled there, so `class:big` (98 GB) never lands next
+  to the agent VMs.
+  - Image `ghcr.io/ggml-org/llama.cpp:server-vulkan` b13119, pinned by digest.
+  - Draft head `mtp-Qwen4-35B-A3B-Q4_0.gguf` via `-md`, 3 tokens, accepting 85–92%,
+    about 100 tok/s. Cold load 7 s.
+- **Gateway:** `class:fast` lists the halo1 model; `class_preferences.fast` is
+  `["gpu-server", "halo"]` (the RTX first); `speculative_wake_targets.fast` is
+  `["gpu-server"]`, so a class:fast request never wakes halo1.
+- **Shared host:** the agent VMs and Qwen4 (about 25 GB) fit together in 128 GB.
+  Disable `strix-halo-01` in SimpleAI before agents need the whole machine.
