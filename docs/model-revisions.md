@@ -39,9 +39,16 @@ For production Halogen the example configs name the existing GGUF under
 `/home/lelloman/halogen-benchmark/models/`; verify it matches the service mount.
 For vLLM the operator must map each profile's actual `MODEL` to its host path.
 The file directory should be writable by the runner for its SHA-256 sidecar;
-if read-only, hashing still works but the sidecar cannot be written. Each actual
-load recomputes the digest; the sidecar is an inspectable record, not a trusted
-cache input.
+if read-only, hashing still works but the sidecar cannot be written. The sidecar
+is an inspectable record, never read back as a cache.
+
+Hashing runs in the background and does not delay a load: a model serves as soon
+as its server is ready, and its revision is absent until the digest is known
+(about a minute for a 20 GB file at first load). The runner keeps digests in
+memory for its lifetime, keyed by canonical path and file identity (size, mtime,
+ctime, inode), so reloading unchanged weights is instant; replacing or rewriting
+a file changes that identity and forces a fresh hash. A runner restart starts
+with an empty cache.
 
 After rollout, privately export the existing API credential and run:
 
