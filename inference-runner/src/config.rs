@@ -1208,6 +1208,32 @@ name = "RTX"
     }
 
     #[test]
+    fn loader_lowercases_llama_cpp_memory_override_keys() {
+        // The llama.cpp engine matches these keys case-insensitively because of this.
+        let loaded = ConfigLoader::builder()
+            .add_source(File::from_str(
+                r#"[runner]
+id = "rtx"
+name = "RTX"
+[api]
+[engines.llama_cpp]
+model_dir = "/models"
+server_binary = "llama-server"
+[engines.llama_cpp.model_memory_gb]
+"Qwen4-35B-A3B-UD-IQ4_XS" = 22.0
+"#,
+                FileFormat::Toml,
+            ))
+            .build()
+            .unwrap();
+        let config: Config = loaded.try_deserialize().unwrap();
+        let llama_cpp = config.engines.llama_cpp.expect("llama_cpp section");
+        let overrides = &llama_cpp.model_memory_gb;
+        assert_eq!(overrides.get("qwen4-35b-a3b-ud-iq4_xs"), Some(&22.0));
+        assert!(!overrides.contains_key("Qwen4-35B-A3B-UD-IQ4_XS"));
+    }
+
+    #[test]
     fn summary_overlay_uses_rtx_shared_gpu_group() {
         let source = include_str!("../../deploy/summaries/rtx.runner-overlay.toml");
         let loaded = ConfigLoader::builder()
