@@ -313,19 +313,22 @@ replayed unchanged, one at a time, on each runner's local API: Flash-Next on hal
 and Qwen4 UD-IQ4_XS on the RTX (the class:fast profile). Responses were not logged,
 so the checks below use the prompt's own rules.
 
-| Per 60 steps | Flash-Next (halo2) | Qwen4 (RTX) |
-|---|---:|---:|
-| median / p90 latency | 4.9 s / 6.4 s | 1.7 s / 3.9 s |
-| reply is neither a tool call nor bare JSON (markdown, fenced JSON) | 3 | 0 |
-| reply repeats a request already in `attempted_requests` | 32 | 22 |
-| tool calls repeating `next_untried_action` (the app already ran it) | 12 of 73 | 14 of 94 |
-| IDs returned without a verified pair (forbidden) | 2 | 1 |
-| stops (final JSON) | 3 | 8, mostly with 1–3 tool calls left |
+| Per 60 steps | Flash-Next (halo2) | Qwen4 Q4_K_M (halo1, same hardware) | Qwen4 UD-IQ4_XS (RTX) |
+|---|---:|---:|---:|
+| median / p90 latency | 4.9 s / 6.4 s | 4.7 s / 9.8 s | 1.7 s / 3.9 s |
+| output tokens per step (mean) | 100 | 239 | 175 |
+| reply is neither a tool call nor bare JSON | 3 | 1 | 0 |
+| reply repeats a request already in `attempted_requests` | 32 | 22 | 22 |
+| IDs returned without a verified pair (forbidden) | 2 | 0 | 1 |
 
 The two models rarely picked the same action (0 identical calls). Neither
 violation count is low, so the pezzottify prompt or its state could be clearer
-about repeats. On this sample, Qwen4 follows the format and the rules at least
-as well as Flash-Next and is about 3× faster per step. The real measure is
+about repeats. On the same Strix Halo hardware the two take about as long per
+step: Qwen4 generates about twice as fast per token but writes about twice as much
+(more tool calls batched per step), and llama.cpp reads prompts slowly on Halo.
+The 3× speedup comes from the RTX, where Flash-Next (98 GB) cannot run and Qwen4
+(21 GB) can. Rule-following is similar, slightly better for Qwen4; the sample
+cannot show which model knows the music better. The real measure is
 pezzottify's validated links per recording; an A/B run inside pezzottify should
 decide a switch to `class:fast`. Throughput note: the RTX profile has 1 slot and
 Halogen has 4, so concurrent clients should use `parallel` > 1 on the RTX first.
