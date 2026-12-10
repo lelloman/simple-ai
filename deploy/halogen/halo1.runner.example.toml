@@ -118,7 +118,6 @@ reconnect_delay_secs = 5
 heartbeat_interval_secs = 30
 
 [aliases.mappings]
-"code:smart" = "qwen3.8-flash-next-uncensored-iq4xs"
 
 [engines.extraction]
 enabled = false  # halo1 serves only class:fast (2026-12-10)
@@ -160,10 +159,6 @@ quantization = "IQ4_XS"
 batch_size = 4
 startup_timeout_secs = 180
 shutdown_timeout_secs = 90
-
-[model_routes."qwen3.8-flash-next-uncensored-iq4xs"]
-engine = "halogen"
-engine_model = "qwen3.8-flash-next-uncensored-iq4xs"
 
 [model_routes."Qwen4-35B-A3B-Q4_K_M"]
 engine = "llama_cpp"
