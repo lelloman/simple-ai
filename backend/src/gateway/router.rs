@@ -43,6 +43,11 @@ pub enum RouterError {
     NoRunnersWithCapability(String),
     #[error("Failed to connect to runner: {0}")]
     ConnectionFailed(String),
+    /// The runner's host did not accept the connection: it is asleep, off or
+    /// gone even though its WebSocket was still registered. The request never
+    /// reached it, so the caller may route it again.
+    #[error("Failed to connect to runner: {0}")]
+    RunnerUnreachable(String),
     #[error("Runner returned HTTP {status}: {body}")]
     RunnerError { status: u16, body: String },
     #[error("Request failed: {0}")]
@@ -900,6 +905,52 @@ impl InferenceRouter {
         })
     }
 
+    /// Connected runners the class prefers over the one `plan` chose that could
+    /// serve the class after loading a model, without evicting anything. Loading
+    /// there in the background moves later requests to the preferred machine:
+    /// otherwise a fallback that already has the model loaded keeps every request.
+    pub(crate) async fn preferred_cold_runners(&self, plan: &RoutePlan) -> Vec<RoutePlan> {
+        let Some(class) = plan.class_hint else {
+            return Vec::new();
+        };
+        let Some(preferences) = self.routing_config.class_preferences.get(class.as_str()) else {
+            return Vec::new();
+        };
+        let rank = |machine_type: Option<&String>| {
+            machine_type
+                .and_then(|machine_type| preferences.iter().position(|p| p == machine_type))
+                .unwrap_or(preferences.len())
+        };
+        let planned = rank(plan.runner.machine_type.as_ref());
+        let mut plans = Vec::new();
+        for runner in self.filter_available(self.registry.operational().await) {
+            if runner.id == plan.runner.id || rank(runner.machine_type.as_ref()) >= planned {
+                continue;
+            }
+            let Some(model) = runner
+                .available_models()
+                .into_iter()
+                .find(|model| classify_model(model, &self.models_config) == Some(class))
+            else {
+                continue;
+            };
+            if runner.has_model_or_alias(&model) || !runner.can_load_without_eviction(&model) {
+                continue;
+            }
+            plans.push(RoutePlan {
+                runner,
+                resolved_model: model,
+                is_loaded: false,
+                requested_selector: plan.requested_selector.clone(),
+                class_hint: Some(class),
+                affinity: None,
+                affinity_decision: AffinityDecision::Unkeyed,
+                observed_binding: None,
+            });
+        }
+        plans
+    }
+
     pub(crate) async fn ready_decision_plan(&self, selector: &str) -> Option<RoutePlan> {
         let mut ready = Vec::new();
         for runner in self.registry.all().await {
@@ -1698,7 +1749,19 @@ impl InferenceRouter {
             .unwrap_or(1.0); // Default to 1.0 if no data
 
         // 4. Scarcity penalty: preserve runners that uniquely cover other classes/models.
-        let scarcity_penalty = self.scarcity_penalty(runner, class_name, all_operational);
+        // An explicit preference for this class outranks that heuristic: otherwise a
+        // preferred machine that also serves other classes alone (the RTX) never wins.
+        let explicitly_preferred = preferences.is_some_and(|prefs| {
+            runner
+                .machine_type
+                .as_ref()
+                .is_some_and(|machine_type| prefs.contains(machine_type))
+        });
+        let scarcity_penalty = if explicitly_preferred {
+            0.0
+        } else {
+            self.scarcity_penalty(runner, class_name, all_operational)
+        };
 
         // Combined score
         let score = (pref_weight * pref_score)
@@ -1859,6 +1922,21 @@ impl InferenceRouter {
     }
 
     /// Proxy a request with a JSON Value body and deserialize the response.
+    /// A connect failure means the host is not there, whatever its WebSocket
+    /// says: drop that registration so planning stops choosing it and the wake
+    /// path can bring it back. A live runner reconnects on its next heartbeat.
+    async fn send_error(&self, runner: &ConnectedRunner, error: reqwest::Error) -> RouterError {
+        if !error.is_connect() {
+            return RouterError::ConnectionFailed(error.to_string());
+        }
+        let message = error.to_string();
+        tracing::warn!(runner = %runner.id, error = %message, "Runner unreachable; dropping its registration until it reconnects");
+        self.registry
+            .unregister_connection(&runner.id, runner.generation)
+            .await;
+        RouterError::RunnerUnreachable(message)
+    }
+
     async fn proxy_request_value<Resp>(
         &self,
         runner: &ConnectedRunner,
@@ -1901,8 +1979,11 @@ impl InferenceRouter {
             }))
             .json(&request)
             .send()
-            .await
-            .map_err(|e| RouterError::ConnectionFailed(e.to_string()))?;
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => return Err(self.send_error(runner, error).await),
+        };
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1947,8 +2028,11 @@ impl InferenceRouter {
             .header("x-request-id", &proxy_request_id)
             .json(&request)
             .send()
-            .await
-            .map_err(|e| RouterError::ConnectionFailed(e.to_string()))?;
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => return Err(self.send_error(runner, error).await),
+        };
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1983,13 +2067,11 @@ impl InferenceRouter {
             runner.id
         );
 
-        let response = self
-            .http_client
-            .post(&url)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| RouterError::ConnectionFailed(e.to_string()))?;
+        let response = self.http_client.post(&url).multipart(form).send().await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => return Err(self.send_error(runner, error).await),
+        };
 
         if !response.status().is_success() {
             let status = response.status();
@@ -2663,6 +2745,159 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.runner.id, "runner-b");
+    }
+
+    fn engine(kind: &str, group: &str, loaded: &[&str], available: &[&str]) -> EngineStatus {
+        let mut status = create_test_status(available.iter().map(|m| m.to_string()).collect());
+        let mut engine = status.engines.remove(0);
+        engine.engine_type = kind.to_string();
+        engine.resource_group = Some(group.to_string());
+        engine.loaded_models = loaded.iter().map(|m| m.to_string()).collect();
+        engine
+    }
+
+    fn runner_status(engines: Vec<EngineStatus>) -> RunnerStatus {
+        let mut status = create_test_status(vec![]);
+        status.engines = engines;
+        status
+    }
+
+    fn fast_preferring_router(registry: Arc<RunnerRegistry>) -> InferenceRouter {
+        InferenceRouter::new(
+            registry,
+            crate::config::ModelsConfig {
+                fast: vec!["fast-rtx".into(), "fast-halo".into()],
+                vision: vec!["vision".into()],
+                tts: vec!["tts".into()],
+                ..Default::default()
+            },
+            crate::config::RoutingConfig {
+                class_preferences: std::collections::HashMap::from([(
+                    "fast".to_string(),
+                    vec!["gpu-server".to_string(), "halo".to_string()],
+                )]),
+                ..Default::default()
+            },
+            Arc::new(AuditLogger::new(":memory:").unwrap()),
+        )
+    }
+
+    async fn register(registry: &RunnerRegistry, id: &str, machine: &str, status: RunnerStatus) {
+        let (tx, _) = mpsc::channel(32);
+        registry
+            .register(
+                id.to_string(),
+                id.to_string(),
+                Some(machine.to_string()),
+                status,
+                Some(format!("http://{id}:8080")),
+                tx,
+                None,
+            )
+            .await;
+    }
+
+    /// The RTX alone serves vision and TTS, which the coverage heuristic would
+    /// count against it. The configured class:fast preference still wins.
+    #[tokio::test]
+    async fn explicit_class_preference_outranks_coverage_heuristic() {
+        let registry = Arc::new(RunnerRegistry::new());
+        register(
+            &registry,
+            "rtx",
+            "gpu-server",
+            runner_status(vec![
+                engine("llama_cpp", "gpu:0", &["fast-rtx"], &["fast-rtx"]),
+                engine("vision", "gpu:1", &["vision"], &["vision"]),
+                engine("tts", "gpu:2", &["tts"], &["tts"]),
+            ]),
+        )
+        .await;
+        register(
+            &registry,
+            "halo",
+            "halo",
+            runner_status(vec![engine(
+                "llama_cpp",
+                "vulkan",
+                &["fast-halo"],
+                &["fast-halo"],
+            )]),
+        )
+        .await;
+        let router = fast_preferring_router(registry);
+        let selected = router
+            .select_runner_for_class(ModelClass::Fast)
+            .await
+            .unwrap();
+        assert_eq!(selected.runner.id, "rtx");
+        assert_eq!(selected.resolved_model, "fast-rtx");
+    }
+
+    #[tokio::test]
+    async fn preferred_cold_runner_is_offered_only_without_eviction() {
+        let registry = Arc::new(RunnerRegistry::new());
+        register(
+            &registry,
+            "halo",
+            "halo",
+            runner_status(vec![engine(
+                "llama_cpp",
+                "vulkan",
+                &["fast-halo"],
+                &["fast-halo"],
+            )]),
+        )
+        .await;
+        register(
+            &registry,
+            "rtx",
+            "gpu-server",
+            runner_status(vec![
+                engine("llama_cpp", "gpu:0", &[], &["fast-rtx"]),
+                engine("vision", "gpu:1", &["vision"], &["vision"]),
+            ]),
+        )
+        .await;
+        let router = fast_preferring_router(registry.clone());
+        let plan = router.plan_request("class:fast").await.unwrap();
+        assert_eq!(plan.runner.id, "halo", "the loaded fallback serves now");
+        let warm = router.preferred_cold_runners(&plan).await;
+        assert_eq!(warm.len(), 1);
+        assert_eq!(warm[0].runner.id, "rtx");
+        assert_eq!(warm[0].resolved_model, "fast-rtx");
+        assert!(!warm[0].is_loaded);
+
+        // Loading the fast model would evict vision from the shared GPU.
+        registry
+            .update_status(
+                "rtx",
+                runner_status(vec![
+                    engine("llama_cpp", "gpu:0", &[], &["fast-rtx"]),
+                    engine("vision", "gpu:0", &["vision"], &["vision"]),
+                ]),
+            )
+            .await;
+        assert!(router.preferred_cold_runners(&plan).await.is_empty());
+
+        // The same engine holds another model (the RTX's embedding model): a swap.
+        registry
+            .update_status(
+                "rtx",
+                runner_status(vec![engine(
+                    "llama_cpp",
+                    "gpu:0",
+                    &["embedding"],
+                    &["fast-rtx", "embedding"],
+                )]),
+            )
+            .await;
+        assert!(router.preferred_cold_runners(&plan).await.is_empty());
+
+        // A plan already on the preferred machine has nothing to warm.
+        let mut on_rtx = plan.clone();
+        on_rtx.runner = registry.get("rtx").await.unwrap();
+        assert!(router.preferred_cold_runners(&on_rtx).await.is_empty());
     }
 
     #[tokio::test]

@@ -142,6 +142,64 @@ impl RequestScheduler {
         request: &ChatCompletionRequest,
         use_batching: bool,
     ) -> Result<ScheduledResponse<ChatCompletionResponse>, SchedulerError> {
+        let first = self
+            .chat_completion_once(
+                request_id,
+                model,
+                model_request,
+                affinity.clone(),
+                request,
+                use_batching,
+            )
+            .await;
+        if !self.retry_unreachable(request_id, model, &first).await {
+            return first;
+        }
+        self.chat_completion_once(
+            request_id,
+            model,
+            model_request,
+            affinity,
+            request,
+            use_batching,
+        )
+        .await
+    }
+
+    /// The planned runner's host never accepted the request, so nothing was
+    /// sent: route it once more. The router has already dropped that runner,
+    /// so planning picks another one or wakes the class's machines.
+    async fn retry_unreachable<T>(
+        &self,
+        request_id: &str,
+        model: &str,
+        result: &Result<T, SchedulerError>,
+    ) -> bool {
+        let Err(SchedulerError::Router(RouterError::RunnerUnreachable(message))) = result else {
+            return false;
+        };
+        tracing::warn!(%request_id, %model, error = %message, "Planned runner was unreachable; routing the request again");
+        self.router_telemetry
+            .emit(
+                "dispatch_retried",
+                format!("Runner unreachable, routing {} again: {}", model, message),
+                Some(request_id.to_string()),
+                None,
+                Some(model.to_string()),
+            )
+            .await;
+        true
+    }
+
+    async fn chat_completion_once(
+        &self,
+        request_id: &str,
+        model: &str,
+        model_request: &ModelRequest,
+        affinity: Option<AffinityContext>,
+        request: &ChatCompletionRequest,
+        use_batching: bool,
+    ) -> Result<ScheduledResponse<ChatCompletionResponse>, SchedulerError> {
         let prepared = self
             .prepare_chat_for_request(request_id, model, model_request, affinity.clone())
             .await?;
@@ -207,6 +265,30 @@ impl RequestScheduler {
     }
 
     pub async fn chat_completion_stream(
+        &self,
+        request_id: &str,
+        model: &str,
+        model_request: &ModelRequest,
+        affinity: Option<AffinityContext>,
+        request: &ChatCompletionRequest,
+    ) -> Result<ScheduledResponse<RoutedStream>, SchedulerError> {
+        let first = self
+            .chat_completion_stream_once(
+                request_id,
+                model,
+                model_request,
+                affinity.clone(),
+                request,
+            )
+            .await;
+        if !self.retry_unreachable(request_id, model, &first).await {
+            return first;
+        }
+        self.chat_completion_stream_once(request_id, model, model_request, affinity, request)
+            .await
+    }
+
+    async fn chat_completion_stream_once(
         &self,
         request_id: &str,
         model: &str,
@@ -813,6 +895,49 @@ impl RequestScheduler {
         }
     }
 
+    // The request is served where it was planned. If the class prefers another
+    // connected runner that only lacks the model, load it there in the background
+    // so the following requests move to it. Classes opt in through their
+    // speculative wake targets, and a load never evicts another model.
+    async fn warm_preferred_runners(&self, request_id: &str, plan: &RoutePlan) {
+        let Some(class) = plan.class_hint else {
+            return;
+        };
+        if !self.routing_config.speculative_wake_enabled
+            || self
+                .routing_config
+                .speculative_wake_targets
+                .get(class.as_str())
+                .is_none_or(|targets| targets.is_empty())
+        {
+            return;
+        }
+        for target in self.inference_router.preferred_cold_runners(plan).await {
+            if !self
+                .speculative_preparations
+                .lock()
+                .await
+                .insert(target.runner.id.clone())
+            {
+                continue;
+            }
+            tracing::info!(runner = %target.runner.id, model = %target.resolved_model, serving = %plan.runner.id,
+                "Loading the class's model on its preferred runner");
+            let scheduler = self.clone();
+            let request_id = request_id.to_string();
+            tokio::spawn(async move {
+                if let Err(error) = scheduler.prepare_runner_model(&request_id, &target).await {
+                    tracing::warn!(runner_id = %target.runner.id, %error, "Preferred runner preparation failed");
+                }
+                scheduler
+                    .speculative_preparations
+                    .lock()
+                    .await
+                    .remove(&target.runner.id);
+            });
+        }
+    }
+
     // Online chat is prepared by the HTTP request itself. A separate WebSocket
     // load has no client lifetime and can evict a model before its inference
     // arrives. Sleeping hosts retain the existing wake/prepare path.
@@ -825,6 +950,7 @@ impl RequestScheduler {
     ) -> Result<PreparedRequest, SchedulerError> {
         if let Ok(plan) = self.plan_chat_request(model, affinity.clone()).await {
             self.prepare_fast_targets(request_id, model_request).await;
+            self.warm_preferred_runners(request_id, &plan).await;
             self.monitor_capacity(request_id, &plan.resolved_model)
                 .await;
             return Ok(PreparedRequest {
@@ -1039,6 +1165,7 @@ impl RequestScheduler {
         match initial_plan {
             Ok(plan) => {
                 self.prepare_fast_targets(request_id, model_request).await;
+                self.warm_preferred_runners(request_id, &plan).await;
                 self.router_telemetry
                     .emit(
                         "scheduler_planned",
@@ -2218,6 +2345,311 @@ mod decision_race_tests {
                 .id,
             "rtx"
         );
+    }
+
+    /// Halo has the fast model loaded and the RTX is connected but cold: the
+    /// request is served on halo at once, the RTX loads the model in the
+    /// background exactly once, and the next request goes to the RTX.
+    #[tokio::test]
+    async fn fast_warms_connected_cold_rtx_and_then_prefers_it() {
+        let (mut s, audit) = setup_with_fast(true);
+        s.routing_config.speculative_wake_enabled = true;
+        s.routing_config
+            .speculative_wake_targets
+            .insert("fast".into(), vec!["gpu-server".into(), "halo".into()]);
+        runner(&s, &audit, "halo", "halo", true, Duration::ZERO, false).await;
+        let loads = runner(
+            &s,
+            &audit,
+            "rtx",
+            "gpu-server",
+            false,
+            Duration::from_millis(50),
+            false,
+        )
+        .await;
+        let request = ModelRequest::parse("class:fast");
+        for id in ["first", "second"] {
+            let prepared = s
+                .prepare_chat_for_request(id, "class:fast", &request, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                prepared.plan.runner.id, "halo",
+                "{id} is served where the model is ready"
+            );
+        }
+        timeout(Duration::from_secs(1), async {
+            while !s.speculative_preparations.lock().await.is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        let prepared = s
+            .prepare_chat_for_request("warm", "class:fast", &request, None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.plan.runner.id, "rtx");
+        assert!(prepared.plan.is_loaded);
+    }
+
+    /// Without speculative wake targets for the class, nothing is loaded behind
+    /// the request's back.
+    #[tokio::test]
+    async fn preferred_runner_is_not_warmed_without_opt_in() {
+        let (s, audit) = setup_with_fast(true);
+        runner(&s, &audit, "halo", "halo", true, Duration::ZERO, false).await;
+        let loads = runner(
+            &s,
+            &audit,
+            "rtx",
+            "gpu-server",
+            false,
+            Duration::ZERO,
+            false,
+        )
+        .await;
+        let request = ModelRequest::parse("class:fast");
+        let prepared = s
+            .prepare_chat_for_request("first", "class:fast", &request, None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.plan.runner.id, "halo");
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+    }
+
+    /// The registered RTX is asleep: its WebSocket never closed but its host
+    /// refuses connections. The request is routed again, to halo, and the RTX
+    /// registration is dropped so later requests do not try it.
+    #[tokio::test]
+    async fn unreachable_runner_is_dropped_and_the_chat_is_routed_again() {
+        use simple_server::web::{routing::post, Router};
+        let (s, _audit) = setup_with_fast(true);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async { "data: [DONE]\n\n" }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            simple_server::web::serve(listener, app, simple_server::lifecycle::Shutdown::new())
+                .await
+                .unwrap();
+        });
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let asleep = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let mut receivers = vec![];
+        for (id, machine, url) in [("rtx", "gpu-server", asleep), ("halo", "halo", live)] {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            receivers.push(rx);
+            s.runner_registry
+                .register(
+                    id.into(),
+                    id.into(),
+                    Some(machine.into()),
+                    status(true),
+                    Some(url),
+                    tx,
+                    None,
+                )
+                .await;
+        }
+        let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "class:fast",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+        }))
+        .unwrap();
+        let routed = s
+            .chat_completion_stream(
+                "asleep",
+                "class:fast",
+                &ModelRequest::parse("class:fast"),
+                None,
+                &request,
+            )
+            .await
+            .unwrap();
+        assert_eq!(routed.runner_id, "halo");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(s.runner_registry.get("rtx").await.is_none());
+        server.abort();
+    }
+
+    /// Today's incident: halo was suspended but still registered and the RTX was
+    /// off. The first dispatch is refused, halo is dropped, and the retry wakes
+    /// the class's machines and is served by the first one ready.
+    #[tokio::test]
+    async fn unreachable_only_runner_is_woken_and_serves_the_retry() {
+        use simple_server::web::{routing::post, Router};
+        let (mut s, audit) = setup_with_fast(true);
+        s.routing_config.speculative_wake_enabled = true;
+        s.routing_config
+            .speculative_wake_targets
+            .insert("fast".into(), vec!["gpu-server".into(), "halo".into()]);
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        s.wake_service = Arc::new(WakeService::new(
+            s.runner_registry.clone(),
+            audit.clone(),
+            GatewayConfig {
+                auto_wake_enabled: true,
+                wake_timeout_secs: 2,
+                ..Default::default()
+            },
+            WolConfig {
+                broadcast_address: "127.0.0.1".into(),
+                port: socket.local_addr().unwrap().port(),
+                ..Default::default()
+            },
+            ModelsConfig {
+                fast: vec![DECISION_MODEL.into()],
+                ..Default::default()
+            },
+            s.routing_config.clone(),
+        ));
+        for (id, mac, machine) in [
+            ("halo", "00:11:22:33:44:66", "halo"),
+            ("rtx", "00:11:22:33:44:55", "gpu-server"),
+        ] {
+            audit
+                .upsert_runner(
+                    id,
+                    id,
+                    Some(mac),
+                    Some(machine),
+                    Some(&[DECISION_MODEL.into()]),
+                )
+                .unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { "data: [DONE]\n\n" }),
+        );
+        let server = tokio::spawn(async move {
+            simple_server::web::serve(listener, app, simple_server::lifecycle::Shutdown::new())
+                .await
+                .unwrap();
+        });
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let asleep = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let (tx, _stale) = tokio::sync::mpsc::channel(16);
+        s.runner_registry
+            .register(
+                "halo".into(),
+                "halo".into(),
+                Some("halo".into()),
+                status(true),
+                Some(asleep),
+                tx,
+                None,
+            )
+            .await;
+
+        let scheduler = s.clone();
+        let pending = tokio::spawn(async move {
+            let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+                "model": "class:fast",
+                "stream": true,
+                "messages": [{"role": "user", "content": "hi"}],
+            }))
+            .unwrap();
+            scheduler
+                .chat_completion_stream(
+                    "asleep",
+                    "class:fast",
+                    &ModelRequest::parse("class:fast"),
+                    None,
+                    &request,
+                )
+                .await
+                .map(|routed| (routed.runner_id, routed.wol_sent))
+        });
+        // Both machines of the class are woken.
+        let mut packet = [0; 1024];
+        for _ in 0..2 {
+            timeout(Duration::from_secs(1), socket.recv(&mut packet))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // Halo resumes first and reconnects with the model loaded.
+        let (tx, _awake) = tokio::sync::mpsc::channel(16);
+        s.runner_registry
+            .register(
+                "halo".into(),
+                "halo".into(),
+                Some("halo".into()),
+                status(true),
+                Some(live),
+                tx,
+                None,
+            )
+            .await;
+        let (runner, wol_sent) = timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(runner, "halo");
+        assert!(wol_sent);
+        server.abort();
+    }
+
+    /// A refused connection on the retry too is reported, not retried forever.
+    #[tokio::test]
+    async fn a_second_unreachable_runner_fails_the_request() {
+        let (s, _audit) = setup_with_fast(true);
+        let mut receivers = vec![];
+        for (id, machine) in [("rtx", "gpu-server"), ("halo", "halo")] {
+            let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", closed.local_addr().unwrap());
+            drop(closed);
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            receivers.push(rx);
+            s.runner_registry
+                .register(
+                    id.into(),
+                    id.into(),
+                    Some(machine.into()),
+                    status(true),
+                    Some(url),
+                    tx,
+                    None,
+                )
+                .await;
+        }
+        let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "model": "class:fast",
+            "messages": [{"role": "user", "content": "hi"}],
+        }))
+        .unwrap();
+        let result = s
+            .chat_completion(
+                "asleep",
+                "class:fast",
+                &ModelRequest::parse("class:fast"),
+                None,
+                &request,
+                false,
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(SchedulerError::Router(RouterError::RunnerUnreachable(_)))
+        ));
+        assert_eq!(s.runner_registry.count().await, 0);
     }
 
     #[tokio::test]

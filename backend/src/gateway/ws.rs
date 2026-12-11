@@ -25,6 +25,26 @@ pub struct WsState {
     pub audit_logger: Arc<AuditLogger>,
     /// Optional batch dispatcher for cache invalidation on runner changes.
     pub batch_dispatcher: Option<Arc<BatchDispatcher>>,
+    /// How the gateway notices a runner that went away without closing its socket.
+    pub liveness: RunnerLiveness,
+}
+
+/// A host that suspends or loses power never closes its TCP connection, so the
+/// gateway would keep routing to it. The gateway pings every `ping_interval` and
+/// drops a connection that has sent nothing, not even a pong, for `timeout`.
+#[derive(Debug, Clone, Copy)]
+pub struct RunnerLiveness {
+    pub ping_interval: Duration,
+    pub timeout: Duration,
+}
+
+impl Default for RunnerLiveness {
+    fn default() -> Self {
+        Self {
+            ping_interval: Duration::from_secs(10),
+            timeout: Duration::from_secs(45),
+        }
+    }
 }
 
 /// WebSocket upgrade handler.
@@ -170,9 +190,28 @@ async fn handle_runner(socket: WebSocket, state: Arc<WsState>, addr: SocketAddr)
         state.registry.enforce_runner_state(&runner_id);
     }
 
+    let mut ping = tokio::time::interval_at(
+        tokio::time::Instant::now() + state.liveness.ping_interval,
+        state.liveness.ping_interval,
+    );
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_inbound = tokio::time::Instant::now();
+
     // Main message loop
     loop {
         tokio::select! {
+            _ = ping.tick() => {
+                let silent = last_inbound.elapsed();
+                if silent >= state.liveness.timeout {
+                    tracing::warn!(runner = %runner_id, silent_secs = silent.as_secs(), "Runner stopped answering; dropping its connection");
+                    break;
+                }
+                if let Err(e) = ws_tx.send(Message::Ping(Vec::new().into())).await {
+                    tracing::error!("Failed to ping {}: {}", runner_id, e);
+                    break;
+                }
+            }
+
             // Outbound messages (from gateway to runner)
             Some(msg) = rx.recv() => {
                 if let Err(e) = send_message(&mut ws_tx, &msg).await {
@@ -183,6 +222,7 @@ async fn handle_runner(socket: WebSocket, state: Arc<WsState>, addr: SocketAddr)
 
             // Inbound messages (from runner to gateway)
             Some(result) = ws_rx.next() => {
+                last_inbound = tokio::time::Instant::now();
                 match result {
                     Ok(Message::Text(text)) => {
                         match handle_runner_message(&text, &runner_id, generation, &state.registry).await {

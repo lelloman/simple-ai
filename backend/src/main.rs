@@ -355,6 +355,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         auth_token: config.gateway.auth_token.clone(),
         audit_logger: audit_logger.clone(),
         batch_dispatcher: state.batch_dispatcher.clone(),
+        liveness: Default::default(),
     });
 
     // Static admin UI HTML

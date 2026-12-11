@@ -18,6 +18,7 @@ async fn gateway_auth_registration_ping_and_disconnect_over_tcp() {
             auth_token: "transport-secret".into(),
             audit_logger: Arc::new(AuditLogger::new(":memory:").unwrap()),
             batch_dispatcher: None,
+            liveness: Default::default(),
         });
         let app = Router::new().route("/ws", get(ws_handler)).with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -60,6 +61,7 @@ async fn replaced_or_unknown_connection_closes_on_next_status_message() {
             auth_token: "secret".into(),
             audit_logger: Arc::new(AuditLogger::new(":memory:").unwrap()),
             batch_dispatcher: None,
+            liveness: Default::default(),
         });
         let app = Router::new()
             .route("/ws", get(ws_handler))
@@ -161,4 +163,84 @@ async fn replaced_or_unknown_connection_closes_on_next_status_message() {
     })
     .await
     .expect("stale WebSocket did not close on its next heartbeat/status");
+}
+
+/// A suspended host keeps its TCP connection half-open and never answers.
+/// The gateway must stop routing to it, while a live runner stays registered.
+#[tokio::test]
+async fn silent_runner_is_dropped_and_answering_runner_is_kept() {
+    timeout(Duration::from_secs(10), async {
+        let registry = Arc::new(RunnerRegistry::new());
+        let state = Arc::new(WsState {
+            registry: registry.clone(),
+            auth_token: "secret".into(),
+            audit_logger: Arc::new(AuditLogger::new(":memory:").unwrap()),
+            batch_dispatcher: None,
+            liveness: simple_ai_backend::gateway::RunnerLiveness {
+                ping_interval: Duration::from_millis(50),
+                timeout: Duration::from_millis(300),
+            },
+        });
+        let app = Router::new()
+            .route("/ws", get(ws_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            simple_server::web::serve_with_connect_info(
+                listener,
+                app,
+                simple_server::lifecycle::Shutdown::new(),
+            )
+            .await
+            .unwrap();
+        });
+        let register = |id: &str| {
+            Message::Text(
+                serde_json::to_string(&RunnerMessage::Register(RunnerRegistration::new(
+                    id.into(),
+                    id.into(),
+                    None,
+                    18080,
+                    "secret".into(),
+                    RunnerStatus::starting(),
+                )))
+                .unwrap(),
+            )
+        };
+
+        let (mut silent, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        silent.send(register("silent")).await.unwrap();
+        let _ack = silent.next().await.unwrap().unwrap();
+        let (mut live, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        live.send(register("live")).await.unwrap();
+        let _ack = live.next().await.unwrap().unwrap();
+        // Reading answers the gateway's pings; the silent socket is never read.
+        let pings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = pings.clone();
+        let reader = tokio::spawn(async move {
+            while let Some(Ok(message)) = live.next().await {
+                if message.is_ping() {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+
+        while registry.get("silent").await.is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            registry.get("live").await.is_some(),
+            "an answering runner must stay registered"
+        );
+        assert!(pings.load(std::sync::atomic::Ordering::SeqCst) >= 5);
+
+        reader.abort();
+        drop(silent);
+        server.abort();
+        let _ = server.await;
+    })
+    .await
+    .expect("liveness test timed out");
 }

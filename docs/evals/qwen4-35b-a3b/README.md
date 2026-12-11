@@ -345,5 +345,8 @@ Halogen has 4, so concurrent clients should use `parallel` > 1 on the RTX first.
 - **Gateway:** `class:fast` lists the halo1 model; `class_preferences.fast` is
   `["gpu-server", "halo"]` (the RTX first); `speculative_wake_targets.fast` is
   `["gpu-server"]`, so a class:fast request never wakes halo1.
+  - 2026-12-11: `speculative_wake_targets.fast` is now `["gpu-server", "halo"]`. A class:fast
+    request with both asleep wakes both and is served by the first ready (halo1 resumes in about
+    6 s); the RTX gets the model loaded once it connects and takes the following requests.
 - **Shared host:** the agent VMs and Qwen4 (about 25 GB) fit together in 128 GB.
   Disable `strix-halo-01` in SimpleAI before agents need the whole machine.

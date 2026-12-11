@@ -761,6 +761,14 @@ impl WakeService {
                 Ok(resp) if resp.status().is_success() => {
                     tracing::debug!("Sent keepalive for runner {}", runner_id);
                 }
+                // idle-manager answers 400 while the node is asleep or still
+                // booting: there is no idle timer to reset yet.
+                Ok(resp) if resp.status() == reqwest::StatusCode::BAD_REQUEST => {
+                    tracing::debug!(
+                        "Keepalive for runner {} skipped: node is not awake",
+                        runner_id
+                    );
+                }
                 Ok(resp) => {
                     tracing::warn!(
                         "Keepalive for runner {} failed: HTTP {}",

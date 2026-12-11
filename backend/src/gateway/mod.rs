@@ -39,4 +39,4 @@ pub use router::{
 };
 pub use scheduler::{RequestScheduler, ScheduledResponse, SchedulerError};
 pub use telemetry::{RouterAffinityState, RouterEventRecord, RouterStateSnapshot, RouterTelemetry};
-pub use ws::{ws_handler, WsState};
+pub use ws::{ws_handler, RunnerLiveness, WsState};

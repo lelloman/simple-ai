@@ -26,6 +26,35 @@ to wake a host. Unloading happens while the gateway holds no active request on
 that runner; a disabled/draining runner that reconnects with models loaded is
 told to unload them.
 
+## Hosts that sleep without closing their connection
+
+A host that idle-manager suspends or powers off never closes its WebSocket, so
+the gateway used to keep it registered and route to it (2026-12-11: halo1 was
+suspended for 17 hours and still got every `class:fast` request, which failed).
+
+- **Liveness:** the gateway pings each runner every 10 s and drops a connection
+  that has sent nothing, not even a pong, for 45 s (runners also send a
+  heartbeat every 30 s).
+- **Refused dispatch:** if a runner's host refuses the connection, the gateway
+  drops that registration at once and routes a chat request again (once). With
+  no runner left, that goes through the normal wake path, so the caller waits
+  for the first machine to come up instead of getting an error.
+- **Keepalive:** idle-manager answers 400 while a node is asleep or booting.
+  That is logged at debug level, not as a warning.
+
+## Preferring the faster machine
+
+A class's `class_preferences` outrank the scarcity heuristic that keeps load off
+runners which alone serve other classes. Without that, the RTX (the only runner
+for vision, TTS and tagging) never won `class:fast` against halo1.
+
+When a request is served by a fallback while a preferred runner is connected but
+does not have the class's model loaded, the gateway loads it there in the
+background, so later requests move to the preferred runner. This happens only for
+classes with `speculative_wake_targets`, and only when the load evicts nothing:
+no other model in that engine, and nothing loaded in another engine on the same
+resource group.
+
 The existing `/admin/runners/{id}/drain` endpoint still sends the runner-level
 `Drain` command used for maintenance and shutdown. It is separate from the
 persisted state above.
