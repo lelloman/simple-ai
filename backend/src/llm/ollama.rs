@@ -232,6 +232,7 @@ impl OllamaClient {
             content: ollama_response.message.content.map(Into::into),
             tool_calls,
             tool_call_id: None,
+            reasoning_content: None,
         };
 
         // Determine finish_reason based on whether tool_calls are present
@@ -386,6 +387,7 @@ impl OllamaClient {
                             content: parsed.message.content.clone().map(Into::into),
                             tool_calls: tool_calls.clone(),
                             tool_call_id: None,
+                            reasoning_content: None,
                         };
                         let chunk = ChatCompletionChunk::new(
                             state.chunk_id.clone(),
@@ -415,6 +417,7 @@ impl OllamaClient {
                                 content: None,
                                 tool_calls: None,
                                 tool_call_id: None,
+                                reasoning_content: None,
                             },
                             finish_reason,
                         );

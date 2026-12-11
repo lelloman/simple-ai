@@ -1015,6 +1015,7 @@ mod tests {
                 content: Some("Hello".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             model: None,
             temperature: None,
@@ -1060,6 +1061,7 @@ mod tests {
             content: None,
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         assert!(msg.content.is_none());
         assert!(msg.tool_calls.is_none());
@@ -1074,6 +1076,7 @@ mod tests {
                 content: Some("Hi".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             model: Some("custom-model".to_string()),
             temperature: Some(0.5),

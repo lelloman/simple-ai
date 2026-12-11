@@ -177,6 +177,7 @@ impl ResponseInput {
                 content: Some(text.into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             Self::Items(items) => items
                 .into_iter()
@@ -198,6 +199,7 @@ impl ResponseInputItem {
                 content: Some(content.into_chat_content()),
                 tool_calls: None,
                 tool_call_id,
+                reasoning_content: None,
             },
             Self::Typed(ResponseTypedInputItem::FunctionCallOutput { call_id, output }) => {
                 ChatMessage {
@@ -205,6 +207,7 @@ impl ResponseInputItem {
                     content: Some(output.into()),
                     tool_calls: None,
                     tool_call_id: Some(call_id),
+                    reasoning_content: None,
                 }
             }
             Self::Message(message) => ChatMessage {
@@ -212,6 +215,7 @@ impl ResponseInputItem {
                 content: Some(message.content.into_chat_content()),
                 tool_calls: None,
                 tool_call_id: message.tool_call_id,
+                reasoning_content: None,
             },
         }
     }
@@ -336,6 +340,7 @@ mod tests {
                         },
                     }]),
                     tool_call_id: None,
+                    reasoning_content: None,
                 },
                 finish_reason: Some("stop".to_string()),
             }],

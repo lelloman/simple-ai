@@ -2168,6 +2168,7 @@ mod tests {
                 content: Some("ok".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             },
             Some("stop".to_string()),
         ))
@@ -3079,6 +3080,7 @@ mod tests {
                 content: Some("hello".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             model: Some("model-a".to_string()),
             temperature: None,

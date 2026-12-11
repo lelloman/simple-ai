@@ -490,6 +490,7 @@ impl InferenceEngine for OllamaEngine {
             content: ollama_response.message.content.map(Into::into),
             tool_calls,
             tool_call_id: None,
+            reasoning_content: None,
         };
 
         let finish_reason = if ollama_response.done {
@@ -656,6 +657,7 @@ impl InferenceEngine for OllamaEngine {
                             content: parsed.message.content.clone().map(Into::into),
                             tool_calls: tool_calls.clone(),
                             tool_call_id: None,
+                            reasoning_content: None,
                         };
                         let chunk = ChatCompletionChunk::new(
                             state.chunk_id.clone(),
@@ -697,6 +699,7 @@ impl InferenceEngine for OllamaEngine {
                                 content: None,
                                 tool_calls: None,
                                 tool_call_id: None,
+                                reasoning_content: None,
                             },
                             finish_reason,
                         );

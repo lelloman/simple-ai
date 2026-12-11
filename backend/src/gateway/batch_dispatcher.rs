@@ -326,6 +326,7 @@ mod tests {
                 content: Some("Hello".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             model: None,
             temperature: None,
@@ -469,6 +470,7 @@ mod tests {
                 content: Some("ok".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             },
             Some("stop".to_string()),
         ))
@@ -595,6 +597,7 @@ mod tests {
                 Json(ChatCompletionResponse::new("model-a".into(), ChatMessage {
                     role: "assistant".into(), content: Some("ok".into()),
                     tool_calls: None, tool_call_id: None,
+                    reasoning_content: None,
                 }, Some("stop".into())))
             }
         )).with_state((active, peak.clone()));
