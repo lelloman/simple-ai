@@ -42,7 +42,8 @@ parallel = 2
 
 [engines.llama_cpp.models."Qwen4-35B-A3B-Q4_K_M"]
 # class:fast fallback for the RTX (2026-12-10, docs/evals/qwen4-35b-a3b). Draft head is a sidecar GGUF.
-reasoning = { enabled = true, supported_efforts = ["none"], default_effort = "none", supports_thinking_budget = false }
+# Qwen4's chat template accepts reasoning_effort off/low/high/xhigh only, so no "medium".
+reasoning = { enabled = true, supported_efforts = ["none", "low", "high", "xhigh"], default_effort = "none", supports_thinking_budget = false }
 context_size = 131072
 parallel = 1
 mtp = { draft_tokens = 3, gpu_layers = 999 }

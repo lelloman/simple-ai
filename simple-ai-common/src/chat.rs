@@ -218,6 +218,10 @@ pub struct ChatMessage {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default)]
     pub tool_call_id: Option<String>,
+    /// Model reasoning returned beside the answer (llama.cpp and vLLM
+    /// `reasoning_content`; newer vLLM releases name it `reasoning`).
+    #[serde(default, alias = "reasoning", skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,7 +314,7 @@ impl From<ChatMessage> for ChatCompletionDelta {
             content: message
                 .content
                 .and_then(|content| content.as_text().map(str::to_owned)),
-            reasoning_content: None,
+            reasoning_content: message.reasoning_content,
             tool_calls: message.tool_calls,
             tool_call_id: message.tool_call_id,
         }
@@ -466,6 +470,7 @@ mod tests {
                 content: Some("Hello".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             tools: Some(vec![]),
             model: Some("gpt-4".to_string()),
@@ -491,6 +496,7 @@ mod tests {
             content: None,
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         assert!(msg.content.is_none());
     }
@@ -502,6 +508,7 @@ mod tests {
             content: Some("Hello!".into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         let response = ChatCompletionResponse::new(
             "test-model".to_string(),
@@ -524,6 +531,7 @@ mod tests {
             content: Some("Hello!".into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         let response = ChatCompletionResponse::new(
             "test-model".to_string(),
@@ -556,6 +564,7 @@ mod tests {
             content: Some("Hello!".into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         let response =
             ChatCompletionResponse::new("model".to_string(), message, Some("stop".to_string()))
@@ -588,12 +597,33 @@ mod tests {
     }
 
     #[test]
+    fn test_response_message_carries_reasoning_content() {
+        let json = r#"{"role":"assistant","content":"42","reasoning_content":"thinking"}"#;
+        let message: ChatMessage = serde_json::from_str(json).unwrap();
+        assert_eq!(message.reasoning_content.as_deref(), Some("thinking"));
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["reasoning_content"], "thinking");
+
+        // Newer vLLM releases name the field `reasoning`.
+        let json = r#"{"role":"assistant","content":"42","reasoning":"thinking"}"#;
+        let message: ChatMessage = serde_json::from_str(json).unwrap();
+        assert_eq!(message.reasoning_content.as_deref(), Some("thinking"));
+
+        // Absent reasoning is not serialized, so request bodies are unchanged.
+        let message: ChatMessage =
+            serde_json::from_str(r#"{"role":"user","content":"hi"}"#).unwrap();
+        let value = serde_json::to_value(&message).unwrap();
+        assert!(value.get("reasoning_content").is_none());
+    }
+
+    #[test]
     fn test_finish_reason_none_when_not_done() {
         let message = ChatMessage {
             role: "assistant".to_string(),
             content: Some("Streaming...".into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         };
         let response = ChatCompletionResponse::new("model".to_string(), message, None);
         assert_eq!(response.choices[0].finish_reason, None);
@@ -661,6 +691,7 @@ mod tests {
                 content: Some("What is 2+2?".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                reasoning_content: None,
             }],
             model: Some("llama2".to_string()),
             temperature: Some(0.5),
@@ -691,6 +722,7 @@ mod tests {
             content: Some("Result: 42".into()),
             tool_calls: None,
             tool_call_id: Some("call_123".to_string()),
+            reasoning_content: None,
         };
         assert_eq!(msg.role, "tool");
         assert_eq!(msg.tool_call_id, Some("call_123".to_string()));
@@ -710,6 +742,7 @@ mod tests {
                 },
             }]),
             tool_call_id: None,
+            reasoning_content: None,
         };
         assert!(msg.content.is_none());
         assert!(msg.tool_calls.is_some());

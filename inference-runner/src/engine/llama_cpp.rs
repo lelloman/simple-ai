@@ -1247,6 +1247,24 @@ struct LlamaChoice {
     finish_reason: Option<String>,
 }
 
+/// Map llama.cpp's answer and reasoning onto the response message.
+///
+/// When the model produced an answer, its reasoning is returned beside it in
+/// `reasoning_content`. When the answer is empty (a thinking model that spent
+/// its whole budget reasoning), the reasoning is returned as the content so
+/// clients do not receive an empty reply, as before.
+fn split_answer_and_reasoning(
+    content: Option<String>,
+    reasoning: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let content = content.filter(|text| !text.is_empty());
+    let reasoning = reasoning.filter(|text| !text.is_empty());
+    match content {
+        Some(content) => (Some(content), reasoning),
+        None => (reasoning, None),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct LlamaResponseMessage {
     role: String,
@@ -1541,18 +1559,15 @@ impl InferenceEngine for LlamaCppEngine {
                 .collect()
         });
 
-        // For thinking models, use reasoning_content as fallback if content is empty
-        let response_content = match (choice.message.content, choice.message.reasoning_content) {
-            (Some(content), _) if !content.is_empty() => Some(content),
-            (_, Some(reasoning)) if !reasoning.is_empty() => Some(reasoning),
-            _ => None,
-        };
+        let (response_content, reasoning_content) =
+            split_answer_and_reasoning(choice.message.content, choice.message.reasoning_content);
 
         let message = ChatMessage {
             role: choice.message.role,
             content: response_content.map(Into::into),
             tool_calls,
             tool_call_id: None,
+            reasoning_content,
         };
 
         let mut response =
@@ -2098,6 +2113,23 @@ mod tests {
             engine.request_thinking_budget_tokens("Qwen3.8-27B-UD-Q4_K_XL", &request_override),
             Some(512)
         );
+    }
+
+    #[test]
+    fn test_split_answer_and_reasoning() {
+        assert_eq!(
+            split_answer_and_reasoning(Some("42".into()), Some("thinking".into())),
+            (Some("42".to_string()), Some("thinking".to_string()))
+        );
+        assert_eq!(
+            split_answer_and_reasoning(Some("42".into()), Some(String::new())),
+            (Some("42".to_string()), None)
+        );
+        assert_eq!(
+            split_answer_and_reasoning(Some(String::new()), Some("thinking".into())),
+            (Some("thinking".to_string()), None)
+        );
+        assert_eq!(split_answer_and_reasoning(None, None), (None, None));
     }
 
     #[test]

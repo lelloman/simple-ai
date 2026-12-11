@@ -227,6 +227,7 @@ async fn test_chat_completions_requires_auth() {
             content: Some("Hello".into()),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
         }],
         model: None,
         temperature: None,

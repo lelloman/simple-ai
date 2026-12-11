@@ -127,6 +127,7 @@ async fn concurrent_chat_requests_do_not_wait_on_a_stalled_audit_database() {
                     content: Some("ok".into()),
                     tool_calls: None,
                     tool_call_id: None,
+                    reasoning_content: None,
                 },
                 Some("stop".into()),
             ))
