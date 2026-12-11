@@ -583,8 +583,16 @@ impl LlamaCppEngine {
     /// Get the memory footprint for a model in GB.
     /// Uses config override if available, otherwise estimates from file size.
     async fn get_model_memory_gb(&self, model_id: &str) -> f32 {
-        // Check config override first
-        if let Some(&memory) = self.config.model_memory_gb.get(model_id) {
+        // Check config override first. Like model profiles, the config loader
+        // lowercases these keys while model IDs keep the filename's casing.
+        let configured = self.config.model_memory_gb.get(model_id).or_else(|| {
+            self.config
+                .model_memory_gb
+                .iter()
+                .find(|(configured_id, _)| configured_id.eq_ignore_ascii_case(model_id))
+                .map(|(_, memory)| memory)
+        });
+        if let Some(&memory) = configured {
             return memory;
         }
 
@@ -2461,6 +2469,19 @@ mod tests {
 
         let memory = engine.get_model_memory_gb("test-model").await;
         assert!((memory - 8.5).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn test_get_model_memory_gb_ignores_case_of_loaded_keys() {
+        let mut config = test_config();
+        // The config loader lowercases map keys; model IDs keep filename casing.
+        config
+            .model_memory_gb
+            .insert("qwen4-35b-a3b-ud-iq4_xs".to_string(), 22.0);
+        let engine = LlamaCppEngine::new(config);
+
+        let memory = engine.get_model_memory_gb("Qwen4-35B-A3B-UD-IQ4_XS").await;
+        assert!((memory - 22.0).abs() < 0.01);
     }
 
     #[tokio::test]
