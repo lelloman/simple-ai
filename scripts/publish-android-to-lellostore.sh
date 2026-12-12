@@ -42,15 +42,10 @@ if [[ ! -f "$SIGNING_PROPERTIES" ]]; then
     exit 1
 fi
 
-if [[ -n "${LELLOSTORE_PUBLISHER:-}" ]]; then
-    PUBLISHER="$LELLOSTORE_PUBLISHER"
-elif [[ -x "${HOME}/lelloprojects/lellostore/scripts/publish-to-lellostore.py" ]]; then
-    PUBLISHER="${HOME}/lelloprojects/lellostore/scripts/publish-to-lellostore.py"
-elif [[ -x "$REPOSITORY_DIR/../lellostore/scripts/publish-to-lellostore.py" ]]; then
-    PUBLISHER="$REPOSITORY_DIR/../lellostore/scripts/publish-to-lellostore.py"
-else
+PUBLISHER="${LELLOSTORE_PUBLISHER:-$(command -v publish-to-lellostore || true)}"
+if [[ -z "$PUBLISHER" || ! -x "$PUBLISHER" ]]; then
     echo "Could not find the authoritative LelloStore publisher." >&2
-    echo "Set LELLOSTORE_PUBLISHER to scripts/publish-to-lellostore.py in a LelloStore checkout." >&2
+    echo "Install it with LelloStore's scripts/install-publisher.sh, or set LELLOSTORE_PUBLISHER to it." >&2
     exit 1
 fi
 

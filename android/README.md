@@ -85,7 +85,7 @@ From the repository root, use the same build-and-publish wrapper pattern as Pezz
 
 Configure `android/signing.properties` first and update `android/version.properties` for each distributed version. The wrapper always builds `release` and selects exactly `android/app/build/outputs/apk/release/app-release.apk`; build/signing failures stop before publishing. It can be invoked from any working directory.
 
-Authentication, validation and upload remain in LelloStore's authoritative `scripts/publish-to-lellostore.py`. Set `LELLOSTORE_PUBLISHER` to that executable, or keep the LelloStore checkout at `$HOME/lelloprojects/lellostore` or alongside SimpleAI. The wrapper does not copy the publisher or store credentials.
+Authentication, validation and upload remain in LelloStore's authoritative publisher, found as the `publish-to-lellostore` command on PATH (install it with LelloStore's `scripts/install-publisher.sh`) or through `LELLOSTORE_PUBLISHER`. The wrapper does not copy the publisher or store credentials.
 
 Defaults match Pezzottify: store `https://store.lelloman.com`, issuer `https://auth.lelloman.com`, public client ID `22cd4a2d-a771-41e3-b76e-3f83ff8e9bbf`. Override these with `LELLOSTORE_URL`, `LELLOSTORE_OIDC_ISSUER`, `LELLOSTORE_CLIENT_ID`, or forwarded `--store-url`, `--issuer`, `--client-id` options. All publisher upload arguments pass through unchanged. `--yes` skips its confirmation and should only be used for an already-authorized upload. `--dry-run` still builds a signed APK, but does not authenticate or upload. Build output goes to stderr so `--json` output remains usable by scripts.
 
