@@ -112,7 +112,6 @@
     <string name="cloud_server_save">Save</string>
     <string name="cloud_server_cancel">Cancel</string>
     <string name="gateway_signed_in">Signed in to your server</string>
-    <string name="gateway_signed_out">Sign in to let approved apps use Cloud AI</string>
     <string name="gateway_sign_in">Sign in</string>
     <string name="gateway_sign_out">Sign out</string>
     <string name="gateway_status_signed_out">Not signed in</string>

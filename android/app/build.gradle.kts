@@ -145,7 +145,7 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
-    implementation("com.lelloman:lellodesign-compose:0.5.0")
+    implementation("com.lelloman:lellodesign-compose:0.7.0")
     implementation("androidx.compose.material:material-icons-core")
     implementation("net.openid:appauth:0.11.1")
     implementation("androidx.work:work-runtime-ktx:2.10.1")

@@ -21,9 +21,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,17 +45,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lelloman.lellodesign.LelloAlert
 import com.lelloman.lellodesign.LelloButton
+import com.lelloman.lellodesign.LelloCard
 import com.lelloman.lellodesign.LelloDimensions
+import com.lelloman.lellodesign.LelloElevation
 import com.lelloman.lellodesign.LelloIconButton
 import com.lelloman.lellodesign.LelloIllustration
 import com.lelloman.lellodesign.LelloIllustrationKind
 import com.lelloman.lellodesign.LelloLoader
+import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloSection
 import com.lelloman.lellodesign.LelloState
-import com.lelloman.lellodesign.LelloTextButton
 import com.lelloman.lellodesign.LelloTextStyles
 import com.lelloman.lellodesign.LelloTone
 import com.lelloman.lellodesign.LelloWorkspace
+import com.lelloman.lellodesign.LocalLelloPalette
+import com.lelloman.lellodesign.lelloFloatingBorder
 import com.lelloman.simpleai.R
 import com.lelloman.simpleai.capability.CapabilityStatus
 import com.lelloman.simpleai.translation.TranslationAvailability
@@ -137,29 +141,27 @@ internal fun TranslationContent(
                     ) { Icon(painterResource(R.drawable.ic_swap), null) }
                 },
             )
-            LelloTextButton(onClick = onLanguages) { Text(stringResource(R.string.ui_manage_languages)) }
+            LelloOutlinedButton(onClick = onLanguages) { Text(stringResource(R.string.ui_manage_languages)) }
         }
 
-        OutlinedTextField(
+        AppTextField(
             value = draft.text,
             onValueChange = { onEdit(draft.copy(text = it)) },
-            label = { Text(stringResource(R.string.ui_enter_text_to_translate)) },
+            label = stringResource(R.string.ui_enter_text_to_translate),
             modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-            shape = MaterialTheme.shapes.small,
             minLines = 4,
-            maxLines = 12
+            maxLines = 12,
         )
 
         LelloButton(
             onClick = onTranslate,
             enabled = draft.text.isNotBlank() && !translation.isTranslating,
-            modifier = Modifier.fillMaxWidth()
         ) {
             if (translation.isTranslating) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
+                    color = LocalContentColor.current
                 )
                 Spacer(modifier = Modifier.width(8.dp))
             }
@@ -177,12 +179,12 @@ internal fun TranslationContent(
                 meta = if (detected != null && draft.source == "auto")
                     stringResource(R.string.ui_detected, getLanguageDisplayName(detected)) else null,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(LelloDimensions.space2)) {
+                LelloCard(Modifier.fillMaxWidth()) {
                     SelectionContainer {
                         Text(result, style = MaterialTheme.typography.bodyLarge)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LelloTextButton(onClick = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LelloDimensions.space3)) {
+                        LelloOutlinedButton(onClick = {
                             clipboard.setText(AnnotatedString(result))
                             copied = true
                         }) {
@@ -240,22 +242,25 @@ private fun LanguageDropdown(
         onExpandedChange = { expanded = it },
         modifier = modifier
     ) {
-        OutlinedTextField(
+        AppTextField(
             value = selectedName,
             onValueChange = {},
+            label = label,
             readOnly = true,
-            label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
                 .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                 .fillMaxWidth(),
-            shape = MaterialTheme.shapes.small,
-            singleLine = true
         )
 
         ExposedDropdownMenu(
             expanded = expanded,
-            onDismissRequest = { expanded = false }
+            onDismissRequest = { expanded = false },
+            shape = MaterialTheme.shapes.small,
+            containerColor = LocalLelloPalette.current["surface-raised"],
+            tonalElevation = 0.dp,
+            shadowElevation = LelloElevation.level1,
+            border = lelloFloatingBorder(),
         ) {
             options.forEach { (code, name) ->
                 DropdownMenuItem(
