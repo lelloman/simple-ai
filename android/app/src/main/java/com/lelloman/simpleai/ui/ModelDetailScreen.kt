@@ -1,7 +1,6 @@
 package com.lelloman.simpleai.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -11,11 +10,12 @@ import androidx.compose.ui.unit.dp
 import com.lelloman.lellodesign.LelloAlert
 import com.lelloman.lellodesign.LelloButton
 import com.lelloman.lellodesign.LelloDimensions
+import com.lelloman.lellodesign.LelloList
 import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloSection
+import com.lelloman.lellodesign.LelloStatus
 import com.lelloman.lellodesign.LelloTextStyles
 import com.lelloman.lellodesign.LelloTone
-import com.lelloman.lellodesign.LelloWorkspace
 import com.lelloman.lellodesign.LocalLelloPalette
 import com.lelloman.simpleai.R
 import com.lelloman.simpleai.capability.CapabilityStatus
@@ -53,7 +53,7 @@ internal fun ModelDetailContent(
     val secondary = LocalLelloPalette.current["text-secondary"]
     val track = LocalLelloPalette.current["neutral"]
     var confirmDelete by remember { mutableStateOf(false) }
-    if (confirmDelete) CalmDialog(
+    if (confirmDelete) AppDialog(
         title = stringResource(R.string.ui_delete, title),
         onDismiss = { confirmDelete = false },
         confirmLabel = stringResource(R.string.ui_delete_2),
@@ -61,24 +61,21 @@ internal fun ModelDetailContent(
         dismissLabel = stringResource(R.string.ui_cancel),
         danger = true,
     ) { Text(stringResource(R.string.model_delete_body)) }
+    val summary = modelStatus(status, job) ?: ModelStatus(stringResource(R.string.model_not_downloaded), null)
+    val rows = listOf<@Composable () -> Unit>(
+        {
+            DetailRow(stringResource(R.string.model_detail_model)) {
+                Text(if (voice) "XLM-RoBERTa int8" else LocalAIModel.NAME, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        { DetailRow(stringResource(R.string.model_detail_size)) { Text(formatSize(size), style = LelloTextStyles.numeral) } },
+        { DetailRow(stringResource(R.string.model_detail_status)) { LelloStatus(summary.label, tone = summary.tone) } },
+    )
     SimplePage {
         Text(stringResource(if (voice) R.string.model_voice_purpose else R.string.model_local_purpose),
             style = MaterialTheme.typography.bodyLarge)
         LelloSection(stringResource(R.string.model_details)) {
-            Column {
-                DetailRow(stringResource(R.string.model_detail_model)) {
-                    Text(if (voice) "XLM-RoBERTa int8" else LocalAIModel.NAME, style = MaterialTheme.typography.bodyMedium)
-                }
-                RowDivider()
-                DetailRow(stringResource(R.string.model_detail_size)) { Text(formatSize(size), style = LelloTextStyles.numeral) }
-                RowDivider()
-                DetailRow(stringResource(R.string.model_detail_status)) {
-                    val summary = modelStatus(status, job)
-                    if (summary != null) StatusPill(summary.label, summary.tone)
-                    else StatusPill(stringResource(R.string.model_not_downloaded), PillTone.Neutral)
-                }
-                RowDivider()
-            }
+            LelloList(rows) { row -> row() }
             if (voice && !downloaded) Text(stringResource(R.string.model_voice_space, formatSize(size * 2)),
                 style = LelloTextStyles.caption)
         }
@@ -86,7 +83,7 @@ internal fun ModelDetailContent(
             when {
                 downloaded -> {
                     Text(stringResource(R.string.model_ready), style = MaterialTheme.typography.bodyMedium, color = secondary)
-                    QuietDangerButton(stringResource(R.string.model_remove), { confirmDelete = true }, icon = R.drawable.ic_delete)
+                    QuietDangerButton(stringResource(R.string.model_remove), { confirmDelete = true }, Modifier.alignTextButton(), icon = R.drawable.ic_delete)
                 }
                 running || status is CapabilityStatus.Downloading -> {
                     if (status is CapabilityStatus.Downloading) {
@@ -113,17 +110,9 @@ internal fun ModelDetailContent(
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(if (partial) R.string.model_resume else R.string.model_download))
                     }
-                    if (partial) QuietDangerButton(stringResource(R.string.model_remove_partial), { confirmDelete = true })
+                    if (partial) QuietDangerButton(stringResource(R.string.model_remove_partial), { confirmDelete = true }, Modifier.alignTextButton())
                 }
             }
         }
     }
-}
-
-/** Scrolling single-column page constrained to a readable width inside the workspace. */
-@Composable
-internal fun SimplePage(content: @Composable ColumnScope.() -> Unit) {
-    LelloWorkspace(
-        Modifier.widthIn(max = 720.dp).fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()), content = content
-    )
 }

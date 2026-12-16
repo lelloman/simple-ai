@@ -5,14 +5,12 @@ import android.content.pm.PackageManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,15 +32,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import com.lelloman.lellodesign.LelloButton
 import com.lelloman.lellodesign.LelloDimensions
 import com.lelloman.lellodesign.LelloIllustration
 import com.lelloman.lellodesign.LelloIllustrationKind
-import com.lelloman.lellodesign.LelloTextButton
-import com.lelloman.lellodesign.LelloTextStyles
-import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.text.font.FontWeight
+import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloState
+import com.lelloman.lellodesign.LelloStatus
+import com.lelloman.lellodesign.LelloTone
 import com.lelloman.lellodesign.LelloWorkspace
 import com.lelloman.lellodesign.LocalLelloPalette
 import com.lelloman.simpleai.R
@@ -77,25 +73,17 @@ internal fun ConnectedAppsContent(
             )
         }
     } else {
-        LelloWorkspace(Modifier.fillMaxSize()) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = LelloDimensions.space6),
-            ) {
-                item {
-                    Text(
-                        stringResource(R.string.apps_hint),
-                        modifier = Modifier.padding(bottom = LelloDimensions.space2),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = LocalLelloPalette.current["text-secondary"],
-                    )
-                }
-                items(ordered, key = { it.identity }) { client ->
-                    Column {
-                        ConnectedAppRow(client, onSetApproved = onSetApproved, metadata = metadata)
-                        RowDivider()
-                    }
-                }
+        LazyPage {
+            item {
+                Text(
+                    stringResource(R.string.apps_hint),
+                    modifier = Modifier.padding(bottom = LelloDimensions.space4),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = LocalLelloPalette.current["text-secondary"],
+                )
+            }
+            panelItems(ordered, key = { it.identity }) { client ->
+                ConnectedAppRow(client, onSetApproved = onSetApproved, metadata = metadata)
             }
         }
     }
@@ -115,52 +103,43 @@ private fun ConnectedAppRow(
     val approveLabel = stringResource(R.string.apps_approve_label, actionTarget)
     val revokeLabel = stringResource(R.string.apps_revoke_label, actionTarget)
 
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = LelloDimensions.space4),
-        verticalArrangement = Arrangement.spacedBy(LelloDimensions.space2),
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(
+            start = LelloDimensions.space4, end = LelloDimensions.space4,
+            top = LelloDimensions.space4, bottom = LelloDimensions.space2,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(LelloDimensions.space4),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(LelloDimensions.space4),
-            verticalAlignment = Alignment.Top,
-        ) {
-            AppIcon(appMetadata.icon)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics(mergeDescendants = true) {},
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+        AppIcon(appMetadata.icon)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            RowText(
+                displayName,
+                packageNames.joinToString(", "),
+                Modifier.semantics(mergeDescendants = true) {},
+            )
+            // The action shares the status line and wraps below it when the text is large.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text(
-                    packageNames.joinToString(", "),
-                    style = LelloTextStyles.caption,
+                LelloStatus(
+                    stringResource(if (client.approved) R.string.ui_approved else R.string.apps_waiting),
+                    tone = if (client.approved) LelloTone.Success else LelloTone.Warning,
                 )
-                Box(Modifier.padding(top = LelloDimensions.space1)) {
-                    StatusPill(
-                        stringResource(if (client.approved) R.string.ui_approved else R.string.apps_waiting),
-                        if (client.approved) PillTone.Success else PillTone.Warning,
+                if (client.approved) {
+                    QuietDangerButton(
+                        stringResource(R.string.apps_revoke),
+                        onClick = { onSetApproved(client, false) },
+                        modifier = Modifier.semantics { contentDescription = revokeLabel },
                     )
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            if (client.approved) {
-                LelloTextButton(
-                    onClick = { onSetApproved(client, false) },
-                    modifier = Modifier.semantics { contentDescription = revokeLabel },
-                ) {
-                    Text(stringResource(R.string.apps_revoke))
-                }
-            } else {
-                LelloButton(
-                    onClick = { onSetApproved(client, true) },
-                    modifier = Modifier.semantics { contentDescription = approveLabel },
-                ) {
-                    Text(stringResource(R.string.apps_approve))
+                } else {
+                    LelloOutlinedButton(
+                        onClick = { onSetApproved(client, true) },
+                        modifier = Modifier.semantics { contentDescription = approveLabel },
+                    ) {
+                        Text(stringResource(R.string.apps_approve))
+                    }
                 }
             }
         }
@@ -171,7 +150,7 @@ private fun ConnectedAppRow(
 private fun AppIcon(icon: ImageBitmap?) {
     Surface(
         modifier = Modifier.size(40.dp),
-        shape = MaterialTheme.shapes.small,
+        shape = MaterialTheme.shapes.extraSmall,
         color = LocalLelloPalette.current["neutral"],
     ) {
         if (icon != null) {

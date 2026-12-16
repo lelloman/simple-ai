@@ -2,25 +2,16 @@ package com.lelloman.simpleai.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -39,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lelloman.lellodesign.LelloIconButton
@@ -94,7 +84,7 @@ fun TranslationLanguagesScreen(
     }
 
     deleteLanguage?.let { language ->
-        CalmDialog(
+        AppDialog(
             title = strings.getString(R.string.ui_delete, language.name),
             onDismiss = { deleteLanguage = null },
             confirmLabel = strings.getString(R.string.ui_delete_language_pack),
@@ -113,26 +103,15 @@ fun TranslationLanguagesScreen(
     val builtIn = allLanguages.first { it.isBuiltIn }
     val showBuiltIn = matching.any { it.isBuiltIn }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(snackbarHostState) { data ->
-                Snackbar(
-                    snackbarData = data,
-                )
-            }
+            SnackbarHost(snackbarHostState) { Snackbar(it, shape = MaterialTheme.shapes.small) }
         }
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 720.dp)
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
-        ) {
+        LazyPage(Modifier.padding(innerPadding), maxWidth = 720.dp) {
             item {
-                OutlinedTextField(query, { query = it }, label = { Text(strings.getString(R.string.ui_search_languages)) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small,
+                AppTextField(query, { query = it }, strings.getString(R.string.ui_search_languages), Modifier.fillMaxWidth(),
                     leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) LelloIconButton(onClick = { query = "" },
@@ -143,40 +122,24 @@ fun TranslationLanguagesScreen(
                     color = LocalLelloPalette.current["text-secondary"])
             }
             // On this device: English is built in, then downloaded packs
-            if (showBuiltIn || downloaded.isNotEmpty()) {
+            val onDevice = (if (showBuiltIn) listOf(builtIn) else emptyList()) + downloaded
+            if (onDevice.isNotEmpty()) {
                 item {
                     ListSectionHeader(strings.getString(R.string.ui_downloaded),
-                        meta = strings.getString(R.string.languages_count, downloaded.size + if (showBuiltIn) 1 else 0))
+                        meta = strings.getString(R.string.languages_count, onDevice.size))
                 }
-                if (showBuiltIn) item(key = builtIn.code) {
-                    LanguageRow(language = builtIn, onAction = {})
-                }
-                items(downloaded, key = { it.code }) { language ->
-                    LanguageRow(
-                        language = language,
-                        onAction = {
-                            if (!language.isBuiltIn) {
-                                deleteLanguage = language
-                            }
-                        }
-                    )
+                panelItems(onDevice, key = { it.code }) { language ->
+                    LanguageRow(language, onAction = { if (!language.isBuiltIn) deleteLanguage = language })
                 }
             }
-
-            // Available section
             if (available.isNotEmpty()) {
                 item {
-                    Spacer(modifier = Modifier.height(16.dp))
                     ListSectionHeader(strings.getString(R.string.ui_available),
                         meta = strings.getString(R.string.ui_language_pack_estimate,
                             formatSize(com.lelloman.simpleai.capability.CapabilityManager.TRANSLATION_LANGUAGE_SIZE)))
                 }
-
-                items(available, key = { it.code }) { language ->
-                    LanguageRow(
-                        language = language,
-                        onAction = { viewModel.downloadTranslationLanguage(language.code) }
-                    )
+                panelItems(available, key = { it.code }) { language ->
+                    LanguageRow(language, onAction = { viewModel.downloadTranslationLanguage(language.code) })
                 }
             }
         }
@@ -190,55 +153,40 @@ private fun LanguageRow(
 ) {
     val strings = androidx.compose.ui.platform.LocalContext.current
     val palette = LocalLelloPalette.current
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 64.dp)
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = language.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
-                )
-                val nativeName = nativeLanguageName(language.code)
-                val details = listOfNotNull(
-                    nativeName.takeUnless { it.equals(language.name, ignoreCase = true) },
-                    if (language.isBuiltIn) strings.getString(R.string.ui_built_in_no_download_needed) else null,
-                )
-                if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodyMedium,
-                    color = palette["text-secondary"])
+    val nativeName = nativeLanguageName(language.code)
+    val details = listOfNotNull(
+        nativeName.takeUnless { it.equals(language.name, ignoreCase = true) },
+        if (language.isBuiltIn) strings.getString(R.string.ui_built_in_no_download_needed) else null,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RowText(language.name, details.joinToString(" · ").ifEmpty { null }, Modifier.weight(1f))
+        when {
+            language.isDownloading -> {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp).semantics { contentDescription = strings.getString(R.string.ui_downloading_2, language.name) },
+                        strokeWidth = 2.dp
+                    )
+                }
             }
-
-            when {
-                language.isDownloading -> {
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp).semantics { contentDescription = strings.getString(R.string.ui_downloading_2, language.name) },
-                            strokeWidth = 2.dp
-                        )
-                    }
+            language.isBuiltIn -> Unit
+            language.isDownloaded -> {
+                LelloIconButton(onClick = onAction,
+                    contentDescription = strings.getString(R.string.ui_delete_language_pack_2, language.name)) {
+                    Icon(painterResource(R.drawable.ic_delete), null, tint = palette["text-secondary"])
                 }
-                language.isBuiltIn -> Unit
-                language.isDownloaded -> {
-                    LelloIconButton(onClick = onAction,
-                        contentDescription = strings.getString(R.string.ui_delete_language_pack_2, language.name)) {
-                        Icon(painterResource(R.drawable.ic_delete), null, tint = palette["text-secondary"])
-                    }
-                }
-                else -> {
-                    LelloIconButton(onClick = onAction,
-                        contentDescription = strings.getString(R.string.ui_download_language_pack, language.name)) {
-                        Icon(painterResource(R.drawable.ic_download), null, tint = MaterialTheme.colorScheme.primary)
-                    }
+            }
+            else -> {
+                LelloIconButton(onClick = onAction,
+                    contentDescription = strings.getString(R.string.ui_download_language_pack, language.name)) {
+                    Icon(painterResource(R.drawable.ic_download), null, tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
-        RowDivider()
     }
 }
 

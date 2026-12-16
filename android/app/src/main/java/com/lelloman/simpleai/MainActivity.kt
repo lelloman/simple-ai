@@ -1,16 +1,11 @@
 package com.lelloman.simpleai
 
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.painterResource
-import com.lelloman.lellodesign.*
+import com.lelloman.lellodesign.LelloAppearance
+import com.lelloman.simpleai.ui.AppShell
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -88,38 +83,20 @@ class MainActivity : ComponentActivity() {
                     destination?.hasRoute<Settings>() == true || destination?.hasRoute<About>() == true -> "settings"
                     else -> "models"
                 }
-                val tabs = listOf(
-                    LelloDestination("models", stringResource(R.string.nav_models)) { Icon(painterResource(R.drawable.ic_nav_models), null) },
-                    LelloDestination("translate", stringResource(R.string.nav_translate)) { Icon(painterResource(R.drawable.ic_nav_translate), null) },
-                    LelloDestination("apps", stringResource(R.string.nav_apps)) { Icon(painterResource(R.drawable.ic_nav_apps), null) },
-                    LelloDestination("settings", stringResource(R.string.nav_settings)) { Icon(Icons.Outlined.Settings, null) },
-                )
                 val title = when {
                     destination?.hasRoute<TranslationLanguages>() == true -> stringResource(R.string.ui_manage_languages)
                     destination?.hasRoute<About>() == true -> stringResource(R.string.ui_about)
                     destination?.hasRoute<ModelDetail>() == true -> stringResource(
                         if (entry?.toRoute<ModelDetail>()?.model == "voice") R.string.ui_voice_commands else R.string.ui_local_ai)
-                    else -> tabs.first { it.id == selectedId }.label
+                    else -> null
                 }
-                LelloScaffold(
-                    productName = stringResource(R.string.app_name), title = title,
-                    destinations = tabs, selectedId = selectedId,
-                    mobileNavigation = LelloMobileNavigation.Bottom,
-                    bottomDestinations = if (rootScreen) tabs else emptyList(),
+                val signedIn by sharedViewModel.gatewaySignedIn.collectAsState()
+                val gatewayAccount by sharedViewModel.gatewayAccount.collectAsState()
+                AppShell(
+                    title = title, selectedId = selectedId,
+                    signedIn = signedIn, username = gatewayAccount?.username,
                     onBack = if (rootScreen) null else ({ navController.popBackStack(); Unit }),
-                    logo = {
-                        LelloProductMark { Icon(painterResource(R.drawable.ic_brand_symbol), null) }
-                    },
-                    account = { compact ->
-                        val signedIn by sharedViewModel.gatewaySignedIn.collectAsState()
-                        val gatewayAccount by sharedViewModel.gatewayAccount.collectAsState()
-                        val label = when {
-                            !signedIn -> stringResource(R.string.gateway_signed_out)
-                            else -> gatewayAccount?.username ?: stringResource(R.string.gateway_signed_in)
-                        }
-                        LelloAccount(label,
-                            onClick = { navController.navigate(Settings) { launchSingleTop = true } }, compact = compact)
-                    },
+                    onAccount = { navController.navigate(Settings) { launchSingleTop = true } },
                     onNavigate = { id ->
                         val route = when (id) {
                             "translate" -> TranslationTest
