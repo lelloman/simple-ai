@@ -371,6 +371,7 @@ shutdown_timeout_secs = 60
 # served_model = "halogen-qwen3.8-flash-next"
 # context_length = 262144
 # quantization = "IQ4_XS"
+# images = true  # the unit sets HALOGEN_VISION_TOWER=1
 # batch_size = 4
 # startup_timeout_secs = 180
 # shutdown_timeout_secs = 90

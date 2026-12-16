@@ -153,6 +153,10 @@ pub struct HalogenEngineConfig {
     pub served_model: String,
     pub context_length: u32,
     pub quantization: String,
+    /// The service runs with its vision tower (`HALOGEN_VISION_TOWER`), so
+    /// requests may carry images.
+    #[serde(default)]
+    pub images: bool,
     #[serde(default = "default_halogen_slots")]
     pub batch_size: u32,
     #[serde(default = "default_startup_timeout")]

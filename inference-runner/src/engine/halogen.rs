@@ -138,7 +138,7 @@ impl HalogenEngine {
         streaming: bool,
     ) -> Result<Value> {
         self.check_model(id)?;
-        if request.has_images() {
+        if request.has_images() && !self.config.images {
             return Err(Error::InvalidRequest(
                 "this Halogen checkpoint is configured for text, not images".into(),
             ));
@@ -500,6 +500,7 @@ mod tests {
             served_model: "halogen-qwen3.8-flash-next".into(),
             context_length: 262144,
             quantization: "IQ4_XS".into(),
+            images: false,
             batch_size: 4,
             startup_timeout_secs: 5,
             shutdown_timeout_secs: 5,
@@ -568,6 +569,28 @@ mod tests {
                 false
             )
             .is_err());
+    }
+    #[test]
+    fn images_pass_only_when_the_service_has_its_vision_tower() {
+        let picture = json!([
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
+        ]);
+        let request: ChatCompletionRequest = serde_json::from_value(
+            json!({"messages": [{"role": "user", "content": picture.clone()}]}),
+        )
+        .unwrap();
+        let mut config = config("http://127.0.0.1:8731".into());
+        let text_only = HalogenEngine::new(config.clone()).unwrap();
+        assert!(text_only
+            .request_body("uncensored-iq4xs", &request, true)
+            .is_err());
+        config.images = true;
+        let body = HalogenEngine::new(config)
+            .unwrap()
+            .request_body("uncensored-iq4xs", &request, true)
+            .unwrap();
+        assert_eq!(body["messages"][0]["content"], picture);
     }
     #[test]
     fn fragmented_crlf_stream_preserves_tools_and_cached_prefill_rates() {
