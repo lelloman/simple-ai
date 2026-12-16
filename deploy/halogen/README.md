@@ -37,7 +37,33 @@ are retained on disk but excluded from discovery. RTX's previous configuration
 is backed up in `~/simple-ai-backups/fast-only-20261006/config.toml`.
 Four Halogen slots share a 262,144-position KV pool; each request may use the full
 context when capacity is available. Multiple cold long prompts can still pause
-ongoing decoding. The model is currently text-only through this integration.
+ongoing decoding.
+
+### Images
+
+The unit sets `HALOGEN_VISION_TOWER=1`, and `[engines.halogen] images = true`
+lets image requests through. Stage the vision file beside the checkpoint first
+(without it the container refuses to start):
+`qwen38-flash-next-vision.hgn` from `peonist-ai/halogen-qwen3.8-flash-next`
+(897,916,416 bytes, SHA-256
+`d62e0ae553fe88afd3833733d4a4c669f34d20fd8dfce4b9610525bed2134b10`).
+
+Tested on halo2 on 2026-12-16 with image 0.16.2 and the uncensored IQ4_XS
+weights, a pairing upstream doesn't document: a photo, an Italian receipt
+(every line right), shapes, thinking about a picture and a tool call filled in
+from one all worked. Greedy text output was identical to the text-only setup.
+Weights in RAM grow by 0.8 GiB.
+
+- Images are `data:` URLs or bare base64; Halogen refuses links. Larger ones
+  than 2560x1440 are scaled down.
+- Image tokens count in the KV admission below.
+- A JSON schema together with an image is a 400 in 0.16.2.
+- Turning the tower on or off changes the conversation cache's namespace, and
+  `HALOGEN_CACHE_PRUNE_OLD=1` then deletes the old one: conversations are read
+  again in full once.
+
+Chat requests may be up to 32 MiB, in the gateway and the runner. The gateway's
+audit log keeps a picture's type and size, never its data.
 
 ### KV capacity admission overlay
 

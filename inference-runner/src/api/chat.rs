@@ -17,7 +17,11 @@ use crate::state::AppState;
 
 /// Build the chat router.
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new().route("/chat/completions", post(chat_completions))
+    Router::new()
+        .route("/chat/completions", post(chat_completions))
+        .layer(simple_server::body_limit::BodyLimit::max(
+            simple_ai_common::chat::CHAT_BODY_LIMIT,
+        ))
 }
 
 /// POST /v1/chat/completions - OpenAI-compatible chat completion.

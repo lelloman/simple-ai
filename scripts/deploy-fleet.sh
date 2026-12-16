@@ -344,7 +344,7 @@ deploy_host() {
     # Upload config
     if rg -q '^\[engines.halogen\]' "$config_path"; then
         ssh "$ssh_target" "mkdir -p ~/.config/systemd/user"
-        ssh "$ssh_target" "install -d -m 700 ~/.cache/simple-ai/halogen"
+        ssh "$ssh_target" "install -d -m 700 ~/.cache/simple-ai/halogen ~/.cache/simple-ai/halogen-gguf"
         ssh "$ssh_target" "mkdir -p '$deploy_dir/halogen-admission'"
         scp -q "$PROJECT_DIR/deploy/halogen/Containerfile" "$PROJECT_DIR/deploy/halogen/kv_admission.py" "$PROJECT_DIR/deploy/halogen/patch_api.py" "$PROJECT_DIR/deploy/halogen/test_kv_admission.py" "$PROJECT_DIR/deploy/halogen/check_api_integration.py" "$ssh_target:$deploy_dir/halogen-admission/"
         ssh "$ssh_target" "cd '$deploy_dir/halogen-admission' && python3 -m unittest -v test_kv_admission && podman build --pull=never -t localhost/simple-ai-halogen:kv-admission-v1 ."

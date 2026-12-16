@@ -134,6 +134,7 @@ model_id = "qwen3.8-flash-next-uncensored-iq4xs"
 served_model = "halogen-qwen3.8-flash-next"
 context_length = 262144
 quantization = "IQ4_XS"
+images = true
 batch_size = 4
 startup_timeout_secs = 180
 shutdown_timeout_secs = 90

@@ -325,7 +325,8 @@ async fn chat_completions(
         .audit
         .keeps_bodies(auth_user.api_key_name.as_deref());
     if keep_bodies {
-        req_log.request_body = serde_json::to_string(&request).unwrap_or_default();
+        req_log.request_body =
+            serde_json::to_string(&request.without_image_data()).unwrap_or_default();
     }
     req_log.model = Some(model.clone());
     // Informational attribution only: never consulted by authentication or authorization.
@@ -758,6 +759,9 @@ async fn chat_completions(
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/chat/completions", post(chat_completions))
+        .layer(simple_server::body_limit::BodyLimit::max(
+            simple_ai_common::chat::CHAT_BODY_LIMIT,
+        ))
         .with_state(state)
 }
 

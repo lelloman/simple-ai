@@ -19,6 +19,7 @@ ExecStart=/usr/bin/podman run --rm --replace --pull=never --name simple-ai-halog
   --group-add keep-groups --ipc=host --ulimit memlock=-1:-1 --security-opt label=disable \
   -v %h/halogen-benchmark/models:/models:ro \
   -v %h/.cache/simple-ai/halogen:/cache:rw \
+  -v %h/.cache/simple-ai/halogen-gguf:/gguf-cache:rw \
   -e HALOGEN_CHECKPOINT=/models/Qwen3.8-Flash-Next-Uncensored.IQ4_XS.gguf \
   -e HALOGEN_TOKENIZER=/models/tokenizer \
   -e HALOGEN_MTP_HEAD=/models/qwen38-flash-next-mtp.hgn \
@@ -28,6 +29,7 @@ ExecStart=/usr/bin/podman run --rm --replace --pull=never --name simple-ai-halog
   -e HALOGEN_TEMPERATURE=1.0 -e HALOGEN_TOP_P=0.95 -e HALOGEN_TOP_K=20 \
   -e HALOGEN_MAX_THINKING_TOKENS=4096 \
   -e HALOGEN_CACHE_DIR=/cache -e HALOGEN_CACHE_DISK_GIB=46.56612873 \
-  -e HALOGEN_CACHE_PRUNE_OLD=1 \
+  -e HALOGEN_CACHE_PRUNE_OLD=1 -e HALOGEN_GGUF_CACHE=/gguf-cache \
+  -e HALOGEN_VISION_TOWER=1 \
   localhost/simple-ai-halogen:kv-admission-v1
 ExecStop=/usr/bin/podman stop --time 45 simple-ai-halogen

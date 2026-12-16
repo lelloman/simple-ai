@@ -141,7 +141,37 @@ impl ChatCompletionRequest {
             .filter_map(|message| message.content.as_ref())
             .any(ChatContent::has_images)
     }
+
+    /// The request with each inline picture replaced by its type and size, for
+    /// logs: pictures are private, and megabytes long. Links stay.
+    pub fn without_image_data(&self) -> Self {
+        let mut request = self.clone();
+        for message in &mut request.messages {
+            let Some(ChatContent::Parts(parts)) = &mut message.content else {
+                continue;
+            };
+            for part in parts {
+                if let ChatContentPart::ImageUrl { image_url } = part {
+                    let url = &image_url.url;
+                    if !url.starts_with("http://") && !url.starts_with("https://") {
+                        let kind = url
+                            .split_once(',')
+                            .map_or("image", |(head, _)| head)
+                            .chars()
+                            .take(64)
+                            .collect::<String>();
+                        image_url.url = format!("{kind},[{} characters left out]", url.len());
+                    }
+                }
+            }
+        }
+        request
+    }
 }
+
+/// The largest chat request accepted, gateway and runner alike: a
+/// conversation may carry several photos, as base64.
+pub const CHAT_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -747,5 +777,28 @@ mod tests {
         assert!(msg.content.is_none());
         assert!(msg.tool_calls.is_some());
         assert_eq!(msg.tool_calls.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn logs_keep_the_text_and_not_the_pictures() {
+        let secret = "QUJD".repeat(1000);
+        let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+            "messages": [
+                {"role": "user", "content": "plain"},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "what is this?"},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{secret}")}},
+                    {"type": "image_url", "image_url": {"url": secret}},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let logged = serde_json::to_string(&request.without_image_data()).unwrap();
+        assert!(!logged.contains("QUJDQUJD"), "{logged}");
+        assert!(logged.contains("what is this?") && logged.contains("plain"));
+        assert!(logged.contains("data:image/png;base64,[4022 characters left out]"));
+        assert!(logged.contains("https://example.com/a.png"));
+        assert!(request.has_images());
     }
 }
