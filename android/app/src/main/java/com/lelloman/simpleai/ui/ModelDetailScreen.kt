@@ -9,11 +9,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lelloman.lellodesign.LelloAlert
 import com.lelloman.lellodesign.LelloButton
+import com.lelloman.lellodesign.LelloConfirmDialog
 import com.lelloman.lellodesign.LelloDimensions
 import com.lelloman.lellodesign.LelloList
 import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloSection
 import com.lelloman.lellodesign.LelloStatus
+import com.lelloman.lellodesign.LelloTextButton
 import com.lelloman.lellodesign.LelloTextStyles
 import com.lelloman.lellodesign.LelloTone
 import com.lelloman.lellodesign.LocalLelloPalette
@@ -53,7 +55,7 @@ internal fun ModelDetailContent(
     val secondary = LocalLelloPalette.current["text-secondary"]
     val track = LocalLelloPalette.current["neutral"]
     var confirmDelete by remember { mutableStateOf(false) }
-    if (confirmDelete) AppDialog(
+    if (confirmDelete) LelloConfirmDialog(
         title = stringResource(R.string.ui_delete, title),
         onDismiss = { confirmDelete = false },
         confirmLabel = stringResource(R.string.ui_delete_2),
@@ -83,7 +85,11 @@ internal fun ModelDetailContent(
             when {
                 downloaded -> {
                     Text(stringResource(R.string.model_ready), style = MaterialTheme.typography.bodyMedium, color = secondary)
-                    QuietDangerButton(stringResource(R.string.model_remove), { confirmDelete = true }, Modifier.alignTextButton(), icon = R.drawable.ic_delete)
+                    LelloTextButton(onClick = { confirmDelete = true }, Modifier.alignTextButton(), danger = true) {
+                        Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.model_remove))
+                    }
                 }
                 running || status is CapabilityStatus.Downloading -> {
                     if (status is CapabilityStatus.Downloading) {
@@ -110,7 +116,9 @@ internal fun ModelDetailContent(
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(if (partial) R.string.model_resume else R.string.model_download))
                     }
-                    if (partial) QuietDangerButton(stringResource(R.string.model_remove_partial), { confirmDelete = true }, Modifier.alignTextButton())
+                    if (partial) LelloTextButton(onClick = { confirmDelete = true }, Modifier.alignTextButton(), danger = true) {
+                        Text(stringResource(R.string.model_remove_partial))
+                    }
                 }
             }
         }

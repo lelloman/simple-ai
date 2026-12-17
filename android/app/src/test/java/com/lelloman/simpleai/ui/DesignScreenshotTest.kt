@@ -187,6 +187,7 @@ class DesignScreenshotTest {
             Scene("apps", "apps") { ConnectedAppsContent(apps, { _, _ -> }, ::metadata) },
             Scene("apps-empty", "apps") { ConnectedAppsContent(emptyList(), { _, _ -> }, ::metadata) },
             settings("settings", signedIn = true, username = "Ada Example"),
+            settings("settings-sign-out", signedIn = true, username = "Ada Example", prepare = { onNodeWithText("Sign out").performClick() }),
             settings("settings-signed-out"),
             settings("settings-no-server", endpoint = ""),
             settings("settings-signing-in", signingIn = true),

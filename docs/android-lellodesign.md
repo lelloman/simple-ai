@@ -42,9 +42,10 @@ The token is a build credential only; it never reaches the APK.
   action. A step has one solid button; Approve is outlined because a list can
   hold many. Removing and revoking are quiet text buttons in the error color.
   Deleting asks first, and only that dialog has a solid red button.
-- **Fields, menus, dialogs.** `AppTextField`, the language menu and `AppDialog`
-  give Material's controls the library's input fill, corners, edge and depth,
-  because the package has no public component with these options.
+- **Fields, menus, dialogs.** The library's `LelloTextField`, `LelloConfirmDialog`
+  and `LelloDialog`. The language menu is Material's exposed menu with the
+  library's fill, corners, edge and depth: it opens on the whole field and takes
+  its width, which `LelloDropdownMenu` does not do.
 - **States.** Empty pages use `LelloState` with the round empty icon, loading
   uses `LelloLoader`, failures use `LelloAlert`. Download progress keeps
   Material's bar because it shows a real amount.

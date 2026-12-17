@@ -21,12 +21,14 @@ import com.lelloman.lellodesign.LelloAppearance
 import com.lelloman.lellodesign.LelloAppearanceSelector
 import com.lelloman.lellodesign.LelloAvatar
 import com.lelloman.lellodesign.LelloButton
+import com.lelloman.lellodesign.LelloDialog
 import com.lelloman.lellodesign.LelloDimensions
 import com.lelloman.lellodesign.LelloList
 import com.lelloman.lellodesign.LelloLoader
 import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloSettingsSection
 import com.lelloman.lellodesign.LelloTextButton
+import com.lelloman.lellodesign.LelloTextField
 import com.lelloman.lellodesign.LelloTextStyles
 import com.lelloman.lellodesign.LelloTone
 import com.lelloman.lellodesign.LocalLelloPalette
@@ -128,35 +130,42 @@ fun SettingsScreen(
     }
     if (cloudInfo) {
         val valid = draft.isBlank() || CloudEndpoint.chatUrl(draft) != null
-        AppDialog(
-            title = stringResource(R.string.cloud_server_title),
-            onDismiss = { if (!saving) cloudInfo = false },
-            confirmLabel = stringResource(R.string.cloud_server_save),
-            confirmEnabled = valid && !saving,
-            onConfirm = {
-                saving = true
-                scope.launch {
-                    try {
-                        if (viewModel.saveCloudEndpoint(draft)) cloudInfo = false else saveFailed = true
-                    } finally { saving = false }
+        LelloDialog(
+            onDismissRequest = { if (!saving) cloudInfo = false },
+            confirmButton = {
+                LelloButton(
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            try {
+                                if (viewModel.saveCloudEndpoint(draft)) cloudInfo = false else saveFailed = true
+                            } finally { saving = false }
+                        }
+                    },
+                    enabled = valid && !saving,
+                ) { Text(stringResource(R.string.cloud_server_save)) }
+            },
+            dismissButton = {
+                LelloTextButton(onClick = { if (!saving) cloudInfo = false }, enabled = !saving) { Text(stringResource(R.string.cloud_server_cancel)) }
+            },
+            title = { Text(stringResource(R.string.cloud_server_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(LelloDimensions.space3)) {
+                    LelloTextField(
+                        value = draft, onValueChange = { draft = it; saveFailed = false },
+                        label = { Text(stringResource(R.string.cloud_server_url)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("https://ai.example.com") },
+                        enabled = !saving, isError = !valid,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        supportingText = { Text(stringResource(if (valid) R.string.cloud_server_hint else R.string.cloud_server_invalid)) },
+                    )
+                    Text(stringResource(R.string.cloud_server_auth), style = LelloTextStyles.caption)
+                    if (saveFailed) Text(stringResource(R.string.cloud_server_save_failed), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissLabel = stringResource(R.string.cloud_server_cancel),
-            dismissEnabled = !saving,
-        ) {
-            AppTextField(
-                value = draft, onValueChange = { draft = it; saveFailed = false },
-                label = stringResource(R.string.cloud_server_url),
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = "https://ai.example.com",
-                enabled = !saving, isError = !valid,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                supportingText = stringResource(if (valid) R.string.cloud_server_hint else R.string.cloud_server_invalid),
-            )
-            Text(stringResource(R.string.cloud_server_auth), style = LelloTextStyles.caption)
-            if (saveFailed) Text(stringResource(R.string.cloud_server_save_failed), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error)
-        }
+        )
     }
 }
 

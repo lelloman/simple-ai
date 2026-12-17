@@ -20,22 +20,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,18 +47,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.lelloman.lellodesign.LelloButton
 import com.lelloman.lellodesign.LelloDimensions
-import com.lelloman.lellodesign.LelloElevation
-import com.lelloman.lellodesign.LelloTextButton
 import com.lelloman.lellodesign.LelloTextStyles
 import com.lelloman.lellodesign.LelloWorkspace
 import com.lelloman.lellodesign.LocalLelloPalette
-import com.lelloman.lellodesign.lelloShadow
 
 // Pieces that LelloDesign leaves to the app, built from its shapes, fills and text styles.
-
-private val ButtonPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
 
 /** Width of a page of settings or details, gutters included. */
 private val PageWidth: Dp = 720.dp
@@ -201,97 +187,5 @@ internal fun DetailRow(label: String, value: @Composable () -> Unit) = PanelRow 
     value()
 }
 
-/** Quiet destructive action: a text button in the error color, never a solid fill. */
-@Composable
-internal fun QuietDangerButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null) = TextButton(
-    onClick,
-    modifier.heightIn(min = LelloDimensions.controlHeight),
-    shape = CircleShape,
-    colors = ButtonDefaults.textButtonColors(contentColor = LocalLelloPalette.current["error"]),
-    contentPadding = ButtonPadding,
-) {
-    if (icon != null) Icon(painterResource(icon), null, Modifier.padding(end = 8.dp).size(18.dp))
-    Text(text)
-}
-
 /** Moves a text button left by its own padding, so its words line up with the text above it. */
 internal fun Modifier.alignTextButton(): Modifier = offset(x = (-18).dp)
-
-/** `LelloTextField` with the icons and line limits that it does not take. */
-@Composable
-internal fun AppTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    readOnly: Boolean = false,
-    isError: Boolean = false,
-    placeholder: String? = null,
-    supportingText: String? = null,
-    leadingIcon: (@Composable () -> Unit)? = null,
-    trailingIcon: (@Composable () -> Unit)? = null,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    minLines: Int = 1,
-    maxLines: Int = 1,
-) {
-    val input = LocalLelloPalette.current["input"]
-    OutlinedTextField(
-        value, onValueChange, modifier,
-        enabled = enabled, readOnly = readOnly, isError = isError,
-        label = { Text(label) },
-        placeholder = placeholder?.let { { Text(it) } },
-        supportingText = supportingText?.let { { Text(it) } },
-        leadingIcon = leadingIcon, trailingIcon = trailingIcon,
-        keyboardOptions = keyboardOptions,
-        singleLine = maxLines == 1, minLines = minLines, maxLines = maxLines,
-        shape = MaterialTheme.shapes.small,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = input, unfocusedContainerColor = input, errorContainerColor = input,
-        ),
-    )
-}
-
-/**
- * Material's dialog on the raised surface with the level 2 shadow. The confirm button is primary when
- * there is something to cancel and quiet when it only closes; a [danger] confirmation is the one place a
- * solid error button appears.
- */
-@Composable
-internal fun AppDialog(
-    title: String,
-    onDismiss: () -> Unit,
-    confirmLabel: String,
-    onConfirm: () -> Unit,
-    dismissLabel: String? = null,
-    danger: Boolean = false,
-    confirmEnabled: Boolean = true,
-    dismissEnabled: Boolean = true,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val palette = LocalLelloPalette.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.lelloShadow(LelloElevation.level2, MaterialTheme.shapes.large),
-        shape = MaterialTheme.shapes.large,
-        containerColor = palette["surface-raised"],
-        tonalElevation = 0.dp,
-        title = { Text(title) },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content) },
-        confirmButton = {
-            when {
-                danger -> Button(
-                    onConfirm, Modifier.heightIn(min = LelloDimensions.controlHeight), enabled = confirmEnabled,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = palette["error-solid"], contentColor = palette["on-error-solid"]),
-                    contentPadding = ButtonPadding,
-                ) { Text(confirmLabel) }
-                dismissLabel == null -> LelloTextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
-                else -> LelloButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
-            }
-        },
-        dismissButton = dismissLabel?.let { label ->
-            { LelloTextButton(onClick = onDismiss, enabled = dismissEnabled) { Text(label) } }
-        },
-    )
-}
