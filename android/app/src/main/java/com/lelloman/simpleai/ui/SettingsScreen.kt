@@ -21,6 +21,7 @@ import com.lelloman.lellodesign.LelloAppearance
 import com.lelloman.lellodesign.LelloAppearanceSelector
 import com.lelloman.lellodesign.LelloAvatar
 import com.lelloman.lellodesign.LelloButton
+import com.lelloman.lellodesign.LelloConfirmDialog
 import com.lelloman.lellodesign.LelloDialog
 import com.lelloman.lellodesign.LelloDimensions
 import com.lelloman.lellodesign.LelloList
@@ -196,9 +197,18 @@ private fun GatewayAccountRow(
                 AccountHeader(username, username ?: stringResource(R.string.gateway_profile_unavailable),
                     stringResource(R.string.gateway_status_signed_in_server, serverName(server)))
                 if (username == null) Text(stringResource(R.string.gateway_profile_unavailable_hint), style = LelloTextStyles.caption)
+                // Kept inside this branch so that the question is gone once the account is.
+                var confirmSignOut by rememberSaveable { mutableStateOf(false) }
+                if (confirmSignOut) LelloConfirmDialog(
+                    title = stringResource(R.string.gateway_sign_out_title),
+                    confirmLabel = stringResource(R.string.gateway_sign_out),
+                    dismissLabel = stringResource(R.string.ui_cancel),
+                    onConfirm = { confirmSignOut = false; onSignOut() },
+                    onDismiss = { confirmSignOut = false },
+                ) { Text(stringResource(R.string.gateway_sign_out_body)) }
                 AccountActions {
                     if (username == null) LelloButton(onClick = onSignIn) { Text(stringResource(R.string.gateway_sign_in_again)) }
-                    LelloOutlinedButton(onClick = onSignOut) { Text(stringResource(R.string.gateway_sign_out)) }
+                    LelloOutlinedButton(onClick = { confirmSignOut = true }) { Text(stringResource(R.string.gateway_sign_out)) }
                 }
             }
             server.isBlank() -> {
