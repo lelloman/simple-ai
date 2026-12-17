@@ -1,6 +1,6 @@
 # Android LelloDesign adoption
 
-SimpleAI uses the published `com.lelloman:lellodesign-compose:0.7.0` from
+SimpleAI uses the published `com.lelloman:lellodesign-compose:0.8.0` from
 Fucina's Maven registry. The design rules are in the `lellodesign` repository:
 `docs/design-language.md`, `docs/upgrades/` and the screen specifications. To
 upgrade, change the version in `android/app/build.gradle.kts` and follow the

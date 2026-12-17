@@ -4,7 +4,7 @@ SimpleAI manages shared AI models for compatible Android apps. Users download th
 
 The app has four main screens: **Models** manages downloads, **Translate** translates text, **Apps** manages access approvals, and **Settings** contains network preferences, storage and support. Model actions live on individual detail screens.
 
-The interface uses LelloDesign Compose 0.7.0 (green family) from the private Fucina Maven registry; see
+The interface uses LelloDesign Compose 0.8.0 (green family) from the private Fucina Maven registry; see
 [design adoption](../docs/android-lellodesign.md) for the build credential, reference and layout decisions.
 
 ## Capabilities and storage
