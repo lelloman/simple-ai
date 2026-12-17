@@ -55,6 +55,7 @@ import com.lelloman.lellodesign.LelloLoader
 import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloSection
 import com.lelloman.lellodesign.LelloState
+import com.lelloman.lellodesign.LelloTextField
 import com.lelloman.lellodesign.LelloTextStyles
 import com.lelloman.lellodesign.LelloTone
 import com.lelloman.lellodesign.LelloWorkspace
@@ -144,11 +145,12 @@ internal fun TranslationContent(
             LelloOutlinedButton(onClick = onLanguages) { Text(stringResource(R.string.ui_manage_languages)) }
         }
 
-        AppTextField(
+        LelloTextField(
             value = draft.text,
             onValueChange = { onEdit(draft.copy(text = it)) },
-            label = stringResource(R.string.ui_enter_text_to_translate),
+            label = { Text(stringResource(R.string.ui_enter_text_to_translate)) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+            singleLine = false,
             minLines = 4,
             maxLines = 12,
         )
@@ -242,10 +244,10 @@ private fun LanguageDropdown(
         onExpandedChange = { expanded = it },
         modifier = modifier
     ) {
-        AppTextField(
+        LelloTextField(
             value = selectedName,
             onValueChange = {},
-            label = label,
+            label = { Text(label) },
             readOnly = true,
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier

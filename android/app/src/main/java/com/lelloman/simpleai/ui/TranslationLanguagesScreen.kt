@@ -32,7 +32,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lelloman.lellodesign.LelloConfirmDialog
 import com.lelloman.lellodesign.LelloIconButton
+import com.lelloman.lellodesign.LelloTextField
 import com.lelloman.lellodesign.LocalLelloPalette
 import com.lelloman.simpleai.R
 
@@ -84,7 +86,7 @@ fun TranslationLanguagesScreen(
     }
 
     deleteLanguage?.let { language ->
-        AppDialog(
+        LelloConfirmDialog(
             title = strings.getString(R.string.ui_delete, language.name),
             onDismiss = { deleteLanguage = null },
             confirmLabel = strings.getString(R.string.ui_delete_language_pack),
@@ -111,7 +113,7 @@ fun TranslationLanguagesScreen(
     ) { innerPadding ->
         LazyPage(Modifier.padding(innerPadding), maxWidth = 720.dp) {
             item {
-                AppTextField(query, { query = it }, strings.getString(R.string.ui_search_languages), Modifier.fillMaxWidth(),
+                LelloTextField(query, { query = it }, { Text(strings.getString(R.string.ui_search_languages)) }, Modifier.fillMaxWidth(),
                     leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) LelloIconButton(onClick = { query = "" },

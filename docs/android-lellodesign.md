@@ -1,6 +1,6 @@
 # Android LelloDesign adoption
 
-SimpleAI uses the published `com.lelloman:lellodesign-compose:0.7.0` from
+SimpleAI uses the published `com.lelloman:lellodesign-compose:0.8.0` from
 Fucina's Maven registry. The design rules are in the `lellodesign` repository:
 `docs/design-language.md`, `docs/upgrades/` and the screen specifications. To
 upgrade, change the version in `android/app/build.gradle.kts` and follow the
@@ -41,10 +41,12 @@ The token is a build credential only; it never reaches the APK.
   stay beside what they act on, as in a utility screen, so the header holds no
   action. A step has one solid button; Approve is outlined because a list can
   hold many. Removing and revoking are quiet text buttons in the error color.
-  Deleting asks first, and only that dialog has a solid red button.
-- **Fields, menus, dialogs.** `AppTextField`, the language menu and `AppDialog`
-  give Material's controls the library's input fill, corners, edge and depth,
-  because the package has no public component with these options.
+  Deleting asks first, and only that dialog has a solid red button. Signing out
+  asks first too, with a plain primary button because nothing is lost.
+- **Fields, menus, dialogs.** The library's `LelloTextField`, `LelloConfirmDialog`
+  and `LelloDialog`. The language menu is Material's exposed menu with the
+  library's fill, corners, edge and depth: it opens on the whole field and takes
+  its width, which `LelloDropdownMenu` does not do.
 - **States.** Empty pages use `LelloState` with the round empty icon, loading
   uses `LelloLoader`, failures use `LelloAlert`. Download progress keeps
   Material's bar because it shows a real amount.

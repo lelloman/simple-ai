@@ -114,6 +114,8 @@
     <string name="gateway_signed_in">Signed in to your server</string>
     <string name="gateway_sign_in">Sign in</string>
     <string name="gateway_sign_out">Sign out</string>
+    <string name="gateway_sign_out_title">Sign out?</string>
+    <string name="gateway_sign_out_body">Approved apps can’t use Cloud AI until you sign in again.</string>
     <string name="gateway_status_signed_out">Not signed in</string>
     <string name="gateway_signed_out_hint">Sign in to let approved apps use Cloud AI with your account.</string>
     <string name="gateway_no_server_title">No Cloud AI server</string>

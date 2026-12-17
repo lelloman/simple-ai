@@ -5,8 +5,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import com.lelloman.lellodesign.LelloDialog
 import com.lelloman.lellodesign.LelloList
 import com.lelloman.lellodesign.LelloSection
+import com.lelloman.lellodesign.LelloTextButton
 import com.lelloman.simpleai.BuildConfig
 import com.lelloman.simpleai.R
 
@@ -37,11 +39,15 @@ fun AboutScreen(@Suppress("UNUSED_PARAMETER") onBack: () -> Unit) {
         }
         LelloSection(stringResource(R.string.about_help_and_support)) { LelloList(rows) { row -> row() } }
     }
-    if (help) AppDialog(stringResource(R.string.about_help), { help = false }, stringResource(R.string.ui_close), { help = false }) {
-        Text(stringResource(R.string.about_help_body))
-    }
-    if (licenses) AppDialog(stringResource(R.string.ui_model_and_library_licenses), { licenses = false },
-        stringResource(R.string.ui_close), { licenses = false }) {
-        Text(stringResource(R.string.about_licenses))
-    }
+    if (help) InfoDialog(stringResource(R.string.about_help), stringResource(R.string.about_help_body)) { help = false }
+    if (licenses) InfoDialog(stringResource(R.string.ui_model_and_library_licenses), stringResource(R.string.about_licenses)) { licenses = false }
 }
+
+/** Something to read, with nothing to confirm: its one button closes it. */
+@Composable
+private fun InfoDialog(title: String, body: String, onClose: () -> Unit) = LelloDialog(
+    onDismissRequest = onClose,
+    confirmButton = { LelloTextButton(onClose) { Text(stringResource(R.string.ui_close)) } },
+    title = { Text(title) },
+    text = { Text(body) },
+)

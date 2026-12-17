@@ -38,6 +38,7 @@ import com.lelloman.lellodesign.LelloIllustrationKind
 import com.lelloman.lellodesign.LelloOutlinedButton
 import com.lelloman.lellodesign.LelloState
 import com.lelloman.lellodesign.LelloStatus
+import com.lelloman.lellodesign.LelloTextButton
 import com.lelloman.lellodesign.LelloTone
 import com.lelloman.lellodesign.LelloWorkspace
 import com.lelloman.lellodesign.LocalLelloPalette
@@ -128,11 +129,13 @@ private fun ConnectedAppRow(
                     tone = if (client.approved) LelloTone.Success else LelloTone.Warning,
                 )
                 if (client.approved) {
-                    QuietDangerButton(
-                        stringResource(R.string.apps_revoke),
+                    LelloTextButton(
                         onClick = { onSetApproved(client, false) },
                         modifier = Modifier.semantics { contentDescription = revokeLabel },
-                    )
+                        danger = true,
+                    ) {
+                        Text(stringResource(R.string.apps_revoke))
+                    }
                 } else {
                     LelloOutlinedButton(
                         onClick = { onSetApproved(client, true) },
