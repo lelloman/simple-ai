@@ -18,8 +18,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -32,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import com.lelloman.lellodesign.LelloConfirmDialog
 import com.lelloman.lellodesign.LelloDimensions
 import com.lelloman.lellodesign.LelloIllustration
 import com.lelloman.lellodesign.LelloIllustrationKind
@@ -103,6 +107,15 @@ private fun ConnectedAppRow(
     val actionTarget = appMetadata.label ?: client.packages
     val approveLabel = stringResource(R.string.apps_approve_label, actionTarget)
     val revokeLabel = stringResource(R.string.apps_revoke_label, actionTarget)
+    var confirmRevoke by rememberSaveable(client.identity) { mutableStateOf(false) }
+    if (confirmRevoke && client.approved) LelloConfirmDialog(
+        title = stringResource(R.string.apps_revoke_title, actionTarget),
+        confirmLabel = stringResource(R.string.apps_revoke),
+        dismissLabel = stringResource(R.string.ui_cancel),
+        onConfirm = { confirmRevoke = false; onSetApproved(client, false) },
+        onDismiss = { confirmRevoke = false },
+        danger = true,
+    ) { Text(stringResource(R.string.apps_revoke_body)) }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(
@@ -130,7 +143,7 @@ private fun ConnectedAppRow(
                 )
                 if (client.approved) {
                     LelloTextButton(
-                        onClick = { onSetApproved(client, false) },
+                        onClick = { confirmRevoke = true },
                         modifier = Modifier.semantics { contentDescription = revokeLabel },
                         danger = true,
                     ) {

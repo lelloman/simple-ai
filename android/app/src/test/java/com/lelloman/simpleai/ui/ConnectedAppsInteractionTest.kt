@@ -6,7 +6,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -91,7 +94,7 @@ class ConnectedAppsInteractionTest {
         assertEquals("maps" to true, action)
     }
 
-    @Test fun revokingUpdatesTagAndActionImmediately() {
+    @Test fun revokingAsksFirstThenUpdatesTagAndAction() {
         val clients = mutableStateOf(listOf(ClientAccess.Client("maps", "com.example.maps", true)))
         var action: Pair<String, Boolean>? = null
         setContent(
@@ -103,7 +106,13 @@ class ConnectedAppsInteractionTest {
                 }
             },
         )
-        compose.onNodeWithText(compose.activity.getString(R.string.apps_revoke)).performClick()
+        val revoke = compose.activity.getString(R.string.apps_revoke)
+        compose.onNodeWithText(revoke).performClick()
+        assertEquals(null, action)
+        compose.onNodeWithText(compose.activity.getString(R.string.ui_cancel)).performClick()
+        assertEquals(null, action)
+        compose.onNodeWithText(revoke).performClick()
+        compose.onNode(hasText(revoke) and hasAnyAncestor(isDialog())).performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.apps_waiting)).assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.apps_approve)).assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.apps_revoke)).assertDoesNotExist()
