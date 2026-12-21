@@ -303,7 +303,8 @@ mod tests {
         assert!(engine.embed(&id, &["bad-index".into()]).await.is_err());
         let caller_engine = engine.clone();
         let caller_id = id.clone();
-        let caller = tokio::spawn(async move { caller_engine.embed(&caller_id, &request).await });
+        let held = vec!["hold".to_string()];
+        let caller = tokio::spawn(async move { caller_engine.embed(&caller_id, &held).await });
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let health: serde_json::Value = engine
@@ -325,11 +326,19 @@ mod tests {
         .unwrap();
         caller.abort();
         // Detached provider request retains its guard after client cancellation.
+        // The provider holds it until released, so it is still in flight
+        // however late this runs.
         assert!(
             tokio::time::timeout(Duration::from_millis(20), engine.unload_model(&id))
                 .await
                 .is_err()
         );
+        engine
+            .client
+            .get(format!("http://127.0.0.1:{port}/release"))
+            .send()
+            .await
+            .unwrap();
         engine.unload_model(&id).await.unwrap();
         assert!(engine
             .health_check()

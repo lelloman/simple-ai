@@ -75,14 +75,12 @@ pub struct PruneCursor {
 impl PruneReport {
     /// Run one batch, record how long it held the lock, then pause so waiting
     /// writers get the lock before the next batch.
-    fn time<T>(&mut self, pause: Duration, batch: impl FnOnce() -> T) -> T {
+    fn time<T>(&mut self, pause: &mut impl FnMut(), batch: impl FnOnce() -> T) -> T {
         let started = Instant::now();
         let result = batch();
         self.batches += 1;
         self.longest_batch = self.longest_batch.max(started.elapsed());
-        if !pause.is_zero() {
-            std::thread::sleep(pause);
-        }
+        pause();
         result
     }
 }
@@ -104,18 +102,38 @@ impl AuditLogger {
         batch_rows: usize,
         pause: Duration,
     ) -> Result<PruneReport, AuditError> {
+        self.prune_pausing(now, cursor, key_hours, key_days, batch_rows, || {
+            if !pause.is_zero() {
+                std::thread::sleep(pause);
+            }
+        })
+    }
+
+    /// [`prune`](Self::prune), calling `pause` after each batch (with the
+    /// connection lock released) instead of sleeping.
+    fn prune_pausing(
+        &self,
+        now: DateTime<Utc>,
+        cursor: &mut PruneCursor,
+        key_hours: &HashMap<String, u32>,
+        key_days: &HashMap<String, u32>,
+        batch_rows: usize,
+        mut pause: impl FnMut(),
+    ) -> Result<PruneReport, AuditError> {
         let body_cutoff = (now - Days::days(BODY_RETENTION_DAYS)).to_rfc3339();
         let row_cutoff = (now - Days::days(METADATA_RETENTION_DAYS)).to_rfc3339();
         let mut report = PruneReport::default();
         loop {
-            let deleted = report.time(pause, || self.delete_rows_batch(&row_cutoff, batch_rows))?;
+            let deleted = report.time(&mut pause, || {
+                self.delete_rows_batch(&row_cutoff, batch_rows)
+            })?;
             report.rows_deleted += deleted;
             if deleted < batch_rows {
                 break;
             }
         }
         loop {
-            let (cleared, full) = report.time(pause, || {
+            let (cleared, full) = report.time(&mut pause, || {
                 self.clear_bodies_batch(&mut cursor.body_rowid, &body_cutoff, batch_rows, None)
             })?;
             report.bodies_cleared += cleared;
@@ -131,7 +149,7 @@ impl AuditLogger {
             let rowid = cursor.key_body_rowids.entry(name.clone()).or_insert(0);
             *rowid = (*rowid).max(cursor.body_rowid);
             loop {
-                let (_, full) = report.time(pause, || {
+                let (_, full) = report.time(&mut pause, || {
                     self.clear_bodies_batch(rowid, &key_cutoff, batch_rows, Some(name))
                 })?;
                 if !full {
@@ -146,7 +164,7 @@ impl AuditLogger {
             let key_cutoff = (now - Days::days(days)).to_rfc3339();
             let rowid = cursor.key_row_rowids.entry(name.clone()).or_insert(0);
             loop {
-                let (deleted, full) = report.time(pause, || {
+                let (deleted, full) = report.time(&mut pause, || {
                     self.delete_key_rows_batch(rowid, &key_cutoff, batch_rows, name)
                 })?;
                 report.rows_deleted += deleted;
@@ -697,8 +715,8 @@ mod tests {
     }
 
     /// While a prune run is in progress, a chat request's queued audit write
-    /// is committed after at most one batch, and an inline write on the general
-    /// connection waits at most one batch, not the whole run.
+    /// and an inline write on the general connection go between two batches:
+    /// they don't wait for the whole run.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn request_logging_is_not_stalled_by_a_prune_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -710,50 +728,51 @@ mod tests {
             log_aged(&logger, now, BODY_RETENTION_DAYS + 1);
         }
 
+        // The run stops after its first batch until the writes are done. Were
+        // the lock held for the whole run, they would wait for it, and the run
+        // would give up waiting for them (a hang guard, not a speed bound).
+        let (paused_tx, paused_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let pruner = {
             let logger = logger.clone();
             std::thread::spawn(move || {
                 let mut cursor = PruneCursor::default();
-                logger
-                    .prune(
+                let mut released = None;
+                let report = logger
+                    .prune_pausing(
                         now,
                         &mut cursor,
                         &HashMap::new(),
                         &HashMap::new(),
                         100,
-                        Duration::from_millis(20),
+                        || {
+                            if released.is_none() {
+                                paused_tx.send(()).unwrap();
+                                released =
+                                    Some(release_rx.recv_timeout(Duration::from_secs(60)).is_ok());
+                            }
+                        },
                     )
-                    .unwrap()
+                    .unwrap();
+                (report, released == Some(true))
             })
         };
-        // Let the run start; with 20 batches and 20 ms pauses it takes > 400 ms.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::task::spawn_blocking(move || paused_rx.recv().unwrap())
+            .await
+            .unwrap();
 
-        let started = Instant::now();
         let queued = Request::new("user".into(), "/v1/chat/completions".into());
         logger.log_request_async(&queued).await.unwrap();
         logger.flush();
-        let chat_wait = started.elapsed();
-
-        let started = Instant::now();
         let inline = Request::new("user".into(), "/v1/embeddings".into());
         logger.log_request(&inline).unwrap();
-        let inline_wait = started.elapsed();
-        assert!(!pruner.is_finished(), "prune finished before the writes");
+        // Fails only if the run already gave up waiting, which the assert reports.
+        let _ = release_tx.send(());
 
-        let report = pruner.join().unwrap();
+        let (report, released) = pruner.join().unwrap();
+        assert!(released, "the writes waited for the prune run");
         assert_eq!(report.bodies_cleared, 2_000);
         assert!(report.batches >= 20);
-        for (what, waited) in [
-            ("longest prune batch", report.longest_batch),
-            ("queued chat write", chat_wait),
-            ("inline write", inline_wait),
-        ] {
-            assert!(
-                waited < Duration::from_millis(250),
-                "{what} took {waited:?}"
-            );
-        }
         assert!(logger
             .get_request_bodies(&queued.id)
             .unwrap()

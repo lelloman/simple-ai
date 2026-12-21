@@ -254,7 +254,7 @@ mod tests {
         engine.load_model(&id).await.unwrap();
         let port = engine.server.read().await.as_ref().unwrap().port;
         let request: ExtractionRequest = serde_json::from_value(serde_json::json!({
-            "model": id, "input": "hello", "schema": {"entities": ["person"]}
+            "model": id, "input": "hold", "schema": {"entities": ["person"]}
         }))
         .unwrap();
         let caller_engine = engine.clone();
@@ -281,11 +281,19 @@ mod tests {
         .unwrap();
         caller.abort();
         // Detached provider request retains its guard after client cancellation.
+        // The provider holds it until released, so it is still in flight
+        // however late this runs.
         assert!(
             tokio::time::timeout(Duration::from_millis(20), engine.unload_model(&id))
                 .await
                 .is_err()
         );
+        engine
+            .client
+            .get(format!("http://127.0.0.1:{port}/release"))
+            .send()
+            .await
+            .unwrap();
         engine.unload_model(&id).await.unwrap();
         assert!(engine
             .health_check()

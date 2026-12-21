@@ -9,7 +9,6 @@ use simple_server::web::{routing::post, Json, Router};
 use std::{sync::Arc, time::Duration};
 
 const CONCURRENCY: usize = 64;
-const RUNNER_DELAY: Duration = Duration::from_millis(200);
 
 fn runner_status() -> RunnerStatus {
     RunnerStatus {
@@ -116,10 +115,14 @@ async fn concurrent_chat_requests_do_not_wait_on_a_stalled_audit_database() {
         .unwrap();
     let audit = state.audit_logger.clone();
 
+    // The runner answers none until all of them are in flight at once, while
+    // the audit database is still write-locked. Requests that waited on it
+    // first would go one at a time, each only after giving up on the lock.
+    let all_in_flight = Arc::new(tokio::sync::Barrier::new(CONCURRENCY));
     let runner = Router::new().route(
         "/v1/chat/completions",
-        post(|| async {
-            tokio::time::sleep(RUNNER_DELAY).await;
+        post(move || async move {
+            all_in_flight.wait().await;
             Json(ChatCompletionResponse::new(
                 "model-a".into(),
                 ChatMessage {
@@ -174,13 +177,14 @@ async fn concurrent_chat_requests_do_not_wait_on_a_stalled_audit_database() {
         stop.clone(),
     ));
 
-    // Another writer holds SQLite's write lock for longer than the whole run,
-    // standing in for a disk that stalls every commit.
+    // Another writer holds SQLite's write lock until every response is back,
+    // standing in for a disk that stalls every commit. A request-path write
+    // could only give up on it (SQLITE_BUSY), losing its row: the counts
+    // below catch that, so no wall-clock bound is needed.
     let blocker = rusqlite::Connection::open(&db_path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
 
     let client = reqwest::Client::new();
-    let started = std::time::Instant::now();
     let responses = futures_util::future::join_all((0..CONCURRENCY).map(|_| {
         let client = client.clone();
         let api_key = api_key.clone();
@@ -197,17 +201,14 @@ async fn concurrent_chat_requests_do_not_wait_on_a_stalled_audit_database() {
                 .unwrap()
                 .status()
         }
-    }))
-    .await;
-    let elapsed = started.elapsed();
+    }));
+    // A hang guard, not a speed bound.
+    let responses = tokio::time::timeout(Duration::from_secs(60), responses)
+        .await
+        .expect("the requests waited on the write-locked audit database");
     assert!(
         responses.iter().all(|status| status.is_success()),
         "{responses:?}"
-    );
-    assert!(
-        elapsed < Duration::from_millis(1500),
-        "{CONCURRENCY} requests with a {RUNNER_DELAY:?} runner took {elapsed:?} while the audit \
-         database was write-locked"
     );
 
     // Once the stall ends every audit row is persisted.

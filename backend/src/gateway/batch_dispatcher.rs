@@ -588,19 +588,39 @@ mod tests {
         );
         let peak = Arc::new(AtomicUsize::new(0));
         let active = Arc::new(AtomicUsize::new(0));
-        let app = Router::new().route("/v1/chat/completions", post(
-            |State((active, peak)): State<(Arc<AtomicUsize>, Arc<AtomicUsize>)>| async move {
-                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(count, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                active.fetch_sub(1, Ordering::SeqCst);
-                Json(ChatCompletionResponse::new("model-a".into(), ChatMessage {
-                    role: "assistant".into(), content: Some("ok".into()),
-                    tool_calls: None, tool_call_id: None,
-                    reasoning_content: None,
-                }, Some("stop".into())))
-            }
-        )).with_state((active, peak.clone()));
+        // The runner answers none of them until all 64 are in flight at once,
+        // so the requests complete only if the gateway dispatches them
+        // concurrently. No wall-clock bound: a slow host only makes it slower.
+        let all_in_flight = Arc::new(tokio::sync::Barrier::new(64));
+        type RunnerState = (
+            Arc<AtomicUsize>,
+            Arc<AtomicUsize>,
+            Arc<tokio::sync::Barrier>,
+        );
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(
+                    |State((active, peak, all_in_flight)): State<RunnerState>| async move {
+                        let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(count, Ordering::SeqCst);
+                        all_in_flight.wait().await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Json(ChatCompletionResponse::new(
+                            "model-a".into(),
+                            ChatMessage {
+                                role: "assistant".into(),
+                                content: Some("ok".into()),
+                                tool_calls: None,
+                                tool_call_id: None,
+                                reasoning_content: None,
+                            },
+                            Some("stop".into()),
+                        ))
+                    },
+                ),
+            )
+            .with_state((active, peak.clone(), all_in_flight));
         let listener = simple_server::http::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let stop = simple_server::lifecycle::Shutdown::new();
@@ -633,19 +653,35 @@ mod tests {
         )
         .await;
         // Model the synchronous audit observer/disk contention present in the
-        // production chat handler. A single-thread runtime makes starvation
-        // deterministic rather than depending on the host's CPU count.
+        // production chat handler: the first response write blocks its thread
+        // until every gateway request has been answered. A single-thread
+        // runtime makes starvation deterministic: were audit I/O on the
+        // runtime thread, nothing could be dispatched while it blocks, and it
+        // would give up waiting instead of being released.
         let audit = Arc::new(crate::audit::AuditLogger::new(":memory:").unwrap());
         let user = audit.find_or_create_user("audit-load", None).unwrap();
         let request = crate::models::request::Request::new(user.id, "/test".into());
         let request_id = audit.log_request(&request).unwrap();
-        let serial = std::sync::Mutex::new(());
+        let (blocked_tx, blocked_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocked_tx = std::sync::Mutex::new(Some(blocked_tx));
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released_by_test = released.clone();
         audit.set_response_observer(Box::new(move |_| {
-            let _guard = serial.lock().unwrap();
-            std::thread::sleep(Duration::from_millis(40));
+            let Some(blocked) = blocked_tx.lock().unwrap().take() else {
+                return;
+            };
+            let _ = blocked.send(());
+            // A hang guard, not a speed bound: only a starved runtime waits it out.
+            let answered = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(60))
+                .is_ok();
+            released_by_test.store(answered, Ordering::SeqCst);
         }));
         let audit_task = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
             futures_util::future::join_all((0..64).map(|_| {
                 let audit = audit.clone();
                 let request_id = request_id.clone();
@@ -658,31 +694,28 @@ mod tests {
             }))
             .await;
         });
-        let started = std::time::Instant::now();
+        blocked_rx.await.unwrap();
         let dispatch_stop = stop.clone();
         let dispatch_task =
             tokio::spawn(async move { dispatcher.run_until_shutdown(dispatch_stop).await });
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             for receiver in receivers {
                 receiver.await.unwrap().unwrap();
             }
         })
         .await
-        .expect("gateway must dispatch concurrent HTTP requests");
-        eprintln!(
-            "64 gateway requests, 200ms runner delay: {:?}",
-            started.elapsed()
-        );
+        .expect("gateway must dispatch the 64 HTTP requests concurrently");
+        // Fails only if the observer already gave up, which the assert reports.
+        let _ = release_tx.send(());
+        audit_task.await.unwrap();
         assert!(
-            started.elapsed() < Duration::from_millis(700),
-            "200ms provider responses must be polled promptly despite audit contention: {:?}",
-            started.elapsed()
+            released.load(Ordering::SeqCst),
+            "provider responses must be polled while audit I/O blocks its thread"
         );
         assert_eq!(peak.load(Ordering::SeqCst), 64);
         stop.request();
         dispatch_task.await.unwrap();
         server.await.unwrap().unwrap();
-        audit_task.await.unwrap();
     }
 
     #[tokio::test]
