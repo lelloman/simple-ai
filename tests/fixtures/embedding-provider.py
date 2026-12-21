@@ -8,6 +8,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, required=True)
 args, _ = parser.parse_known_args()
 busy = threading.Event()
+# A request for ["hold"] stays in flight until GET /release.
+released = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -19,13 +21,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def do_GET(self):
+        if self.path == "/release":
+            released.set()
         self.send({"busy": busy.is_set()})
 
     def do_POST(self):
         assert self.path == "/v1/embeddings"
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         busy.set()
-        time.sleep(.3)
+        if data["input"] == ["hold"]:
+            released.wait(120)
+        else:
+            time.sleep(.3)
         rows = []
         for i, text in enumerate(data["input"]):
             vector = [0.] * (3 if text == "bad-dimension" else 1024)

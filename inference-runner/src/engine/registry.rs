@@ -1270,7 +1270,9 @@ mod tests {
         assert_eq!(&snapshot[5..], ["unload third", "load tag"]);
     }
 
-    #[tokio::test]
+    // Paused clock: the bounds below are on virtual time, so a loaded host
+    // can't break them; only waiting on a timer (or forever) can.
+    #[tokio::test(start_paused = true)]
     async fn fresh_engine_is_not_evicted_until_min_residency_passes() {
         let (registry, events) = fake_registry().await;
         registry.set_min_residency(Duration::from_millis(400));
@@ -1313,7 +1315,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    // Paused clock: the bounds below are on virtual time, so a loaded host
+    // can't break them; only waiting on a timer (or forever) can.
+    #[tokio::test(start_paused = true)]
     async fn long_resident_engine_is_evicted_without_extra_wait() {
         let (registry, events) = fake_registry().await;
         registry.set_min_residency(Duration::from_millis(100));
@@ -1333,7 +1337,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    // Paused clock: the bounds below are on virtual time, so a loaded host
+    // can't break them; only waiting on a timer (or forever) can.
+    #[tokio::test(start_paused = true)]
     async fn co_resident_cohort_survives_interleaved_traffic_under_min_residency() {
         let (registry, events) = fake_registry().await;
         registry.set_min_residency(Duration::from_millis(200));
@@ -1377,11 +1383,13 @@ mod tests {
             .is_err());
     }
 
-    #[tokio::test]
+    // Paused clock: the bounds below are on virtual time, so a loaded host
+    // can't break them; only waiting on a timer (or forever) can.
+    #[tokio::test(start_paused = true)]
     async fn same_model_arrivals_join_active_inference() {
         let (registry, _) = fake_registry().await;
         let held = registry.acquire_model("tag").await.unwrap();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut callers = Vec::new();
         for _ in 0..64 {
             let registry = registry.clone();
@@ -1925,7 +1933,9 @@ mod tests {
         assert!(error.contains("duplicate model route alias"));
     }
 
-    #[tokio::test]
+    // Paused clock: the bounds below are on virtual time, so a loaded host
+    // can't break them; only waiting on a timer (or forever) can.
+    #[tokio::test(start_paused = true)]
     async fn resource_gate_shares_same_model_and_blocks_switches() {
         let gate = Arc::new(ResourceGate::new());
         let first = match gate.acquire("llama_cpp\0gemma").await {

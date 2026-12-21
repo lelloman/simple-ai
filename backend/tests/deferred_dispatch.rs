@@ -152,11 +152,15 @@ async fn deferred_request_waits_for_cold_model_and_goes_when_it_loads() {
     drop(permit);
     assert!(queue.stats().is_empty());
 
-    // Now resident: a deferred request goes straight through.
-    let started = std::time::Instant::now();
+    // Now resident: a deferred request goes straight through, without waiting
+    // for a recheck or a timer. With the clock paused, any timer it waited on
+    // would show as elapsed time; a slow host can't.
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
     assert!(scheduler
         .defer("model-a", Some(Duration::from_secs(300)))
         .await
         .is_some());
-    assert!(started.elapsed() < Duration::from_millis(200));
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    tokio::time::resume();
 }

@@ -14,6 +14,9 @@ child = subprocess.Popen(['sleep', '600'])
 active = 0
 max_active = 0
 lock = threading.Lock()
+# 'hold' requests stay in flight until GET /release: tests that need requests
+# active at a given moment don't depend on how long a sleep lasts.
+released = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -25,6 +28,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == '/release':
+            released.set()
         self.reply(200, {'active': active, 'max_active': max_active, 'child': child.pid})
 
     def do_POST(self):
@@ -39,7 +44,10 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             active += 1
             max_active = max(max_active, active)
-        time.sleep(1 if text == 'slow' else .2)
+        if text == 'hold':
+            released.wait(120)
+        else:
+            time.sleep(1 if text == 'slow' else .2)
         with lock:
             active -= 1
         if text == 'poison':

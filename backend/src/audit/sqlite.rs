@@ -3507,9 +3507,12 @@ mod tests {
             .unwrap();
         assert_eq!(mode, "wal");
 
+        // The blocker holds the write lock until every call below has
+        // returned. A call that needed it could only fail with SQLITE_BUSY
+        // after the busy timeout (the unwraps, and the checks after the
+        // rollback, catch it), so no wall-clock bound is needed.
         let blocker = Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let started = std::time::Instant::now();
         assert!(logger.validate_api_key(&key).unwrap().is_some());
         logger.find_or_create_user(&user.id, None).unwrap();
         let request = Request::new(user.id.clone(), "/v1/chat/completions".to_string());
@@ -3519,11 +3522,6 @@ mod tests {
         response.model_class = Some("fast".into());
         logger.log_response_async(&response).await.unwrap();
         logger.save_stream_body(&request.id, "data: streamed");
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "request-path audit work waited for the write lock: {:?}",
-            started.elapsed()
-        );
 
         blocker.execute_batch("ROLLBACK").unwrap();
         logger.flush();

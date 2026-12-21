@@ -127,11 +127,10 @@ async fn actual_runner_discovers_models_and_proxies_chat(
         }
     });
     let directory = tempfile::tempdir().unwrap();
-    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = reservation.local_addr().unwrap().port();
-    drop(reservation);
+    // Port 0: the runner binds whatever port is free and logs it. A port
+    // reserved here and freed for the runner could be taken in between.
     std::fs::write(directory.path().join("config.toml"), format!(
-        "[runner]\nid=\"e2e-runner\"\nname=\"E2E runner\"\n[api]\nhost=\"127.0.0.1\"\nport={port}\n[engines.ollama]\nenabled=true\nbase_url=\"{}\"\n", engine.uri()
+        "[runner]\nid=\"e2e-runner\"\nname=\"E2E runner\"\n[api]\nhost=\"127.0.0.1\"\nport=0\n[engines.ollama]\nenabled=true\nbase_url=\"{}\"\n", engine.uri()
     )).unwrap();
     if gateway {
         use std::io::Write;
@@ -158,18 +157,44 @@ async fn actual_runner_discovers_models_and_proxies_chat(
     }
     let mut child = command
         .env("PATH", directory.path())
+        .env("RUST_LOG", "info")
         .current_dir(directory.path())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    // Read the address the runner bound from its log (on stdout), passing
+    // the log on; reading it all also keeps the runner from blocking on it.
+    let (bound_tx, bound_rx) = tokio::sync::oneshot::channel::<String>();
+    let stdout = child.stdout.take().unwrap();
+    tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut bound_tx = Some(bound_tx);
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            eprintln!("{line}");
+            if let Some(at) = line.find("Listening on ") {
+                let addr: String = line[at + "Listening on ".len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit() || ".:[]".contains(*c))
+                    .collect();
+                if let Some(tx) = bound_tx.take() {
+                    let _ = tx.send(addr);
+                }
+            }
+        }
+    });
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    let base = format!("http://127.0.0.1:{port}");
+    let addr = timeout(Duration::from_secs(15), bound_rx)
+        .await
+        .expect("runner never said where it listens")
+        .expect("runner exited before listening");
+    let base = format!("http://{addr}");
     timeout(Duration::from_secs(15), async {
         loop {
             assert!(

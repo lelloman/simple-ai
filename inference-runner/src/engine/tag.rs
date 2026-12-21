@@ -367,13 +367,18 @@ mod tests {
             let shutdown = lifecycle.shutdown();
             let server = tokio::spawn(simple_server::web::serve(listener, app, shutdown));
             let client = Client::new();
-            let started = std::time::Instant::now();
-            let result = tokio::time::timeout(
-                Duration::from_secs(3),
-                futures_util::future::join_all((0..count).map(|_| {
-                    let mut body = request("concurrent");
+            let port = engine.server.read().await.as_ref().unwrap().port;
+            // The provider holds every request until all of them are in
+            // flight at once; only then are they released. The timeouts are
+            // hang guards: requests that did not overlap would never all be
+            // active together.
+            let requests = tokio::spawn({
+                let client = client.clone();
+                let id = id.clone();
+                futures_util::future::join_all((0..count).map(move |_| {
+                    let mut body = request("hold");
                     body.model = Some(id.clone());
-                    let client = &client;
+                    let client = client.clone();
                     async move {
                         client
                             .post(format!("http://{addr}/chat/completions"))
@@ -387,15 +392,32 @@ mod tests {
                             .await
                             .unwrap()
                     }
-                })),
-            )
-            .await;
-            eprintln!(
-                "{kind}: {count} runner HTTP requests, 200ms provider delay: {:?}",
-                started.elapsed()
-            );
+                }))
+            });
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    let health: serde_json::Value = client
+                        .get(format!("http://127.0.0.1:{port}/health"))
+                        .send()
+                        .await
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    if health["active"] == count {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("runner requests must overlap");
+            release(&engine, port).await;
+            let result = tokio::time::timeout(Duration::from_secs(60), requests)
+                .await
+                .expect("released requests must finish")
+                .unwrap();
             drop(held);
-            let port = engine.server.read().await.as_ref().unwrap().port;
             let health: serde_json::Value = client
                 .get(format!("http://127.0.0.1:{port}/health"))
                 .send()
@@ -407,7 +429,7 @@ mod tests {
             lifecycle.shutdown().request();
             server.await.unwrap().unwrap();
             engine.quiesce().await.unwrap();
-            assert_eq!(result.expect("runner requests must overlap").len(), count);
+            assert_eq!(result.len(), count);
             assert_eq!(health["max_active"], count);
         }
     }
@@ -464,6 +486,15 @@ mod tests {
         })
         .unwrap()
     }
+    /// Let the fixture's held ("hold") requests finish.
+    async fn release(engine: &TagEngine, port: u16) {
+        engine
+            .client
+            .get(format!("http://127.0.0.1:{port}/release"))
+            .send()
+            .await
+            .unwrap();
+    }
     fn request(text: &str) -> ChatCompletionRequest {
         serde_json::from_value(serde_json::json!({"messages":[{"role":"user", "content":text}],
             "response_format":{"type":"json_schema", "json_schema":{"name":"tags","schema":{"type":"object"}}}})).unwrap()
@@ -489,10 +520,12 @@ mod tests {
             let engine = engine.clone();
             let id = id.clone();
             tasks.push(tokio::spawn(async move {
-                engine.chat_completion(&id, &request("slow")).await.unwrap()
+                engine.chat_completion(&id, &request("hold")).await.unwrap()
             }));
         }
-        tokio::time::timeout(Duration::from_secs(3), async {
+        // The provider holds them until released: all four are in flight
+        // however slowly they arrive. The timeouts are hang guards only.
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let health: serde_json::Value = engine
                     .client
@@ -511,10 +544,13 @@ mod tests {
         })
         .await
         .expect("requests must overlap in provider");
-        tokio::time::timeout(Duration::from_millis(100), engine.load_model(&id))
+        // Were it to wait for the active generation it would wait for good:
+        // the held requests end only after it returns.
+        tokio::time::timeout(Duration::from_secs(60), engine.load_model(&id))
             .await
             .expect("acquiring another lease must not wait for active generation")
             .unwrap();
+        release(&engine, port).await;
         for task in tasks {
             task.await.unwrap();
         }
@@ -636,10 +672,10 @@ mod tests {
         let caller_id = id.clone();
         let caller = tokio::spawn(async move {
             caller_engine
-                .chat_completion(&caller_id, &request("slow"))
+                .chat_completion(&caller_id, &request("hold"))
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let health: serde_json::Value = engine
                     .client
@@ -659,11 +695,14 @@ mod tests {
         .await
         .unwrap();
         caller.abort();
+        // The detached request is held by the provider, so it is still in
+        // flight however late this runs.
         assert!(
             tokio::time::timeout(Duration::from_millis(100), engine.unload_model(&id))
                 .await
                 .is_err()
         );
+        release(&engine, port).await;
         engine.unload_model(&id).await.unwrap();
         assert!(engine
             .health_check()
