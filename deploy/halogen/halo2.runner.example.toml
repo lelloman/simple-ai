@@ -151,8 +151,9 @@ engine = "halogen"
 engine_model = "deepseek-v4.1-flash-ud-q2-k-xl"
 
 # dealignai's uncensored edits patched into the same files (see
-# deploy/deepseek-pair/uncensored). Only by its exact ID, never behind an
-# alias: its license forbids serving it to anyone but its licensee.
+# deploy/deepseek-pair/uncensored). Only a request naming this ID loads it;
+# once running it also answers code:smart until something unloads it.
+# Its license forbids serving it to anyone but its licensee.
 [[engines.halogen.variants]]
 model_id = "deepseek-v4.1-flash-uncensored-ud-q2-k-xl"
 service = "simple-ai-deepseek@deepseek41-q2-uncensored.service"

@@ -41,10 +41,20 @@ that for 30 s, but stops at once if the holder names another folder.
 dealignai's uncensoring edits patched in ([uncensored/](uncensored/README.md)),
 in `~/gufo-models/deepseek41-q2-uncensored` on both machines. It is a variant
 of the same engine (`[[engines.halogen.variants]]`), served by
-`simple-ai-deepseek@deepseek41-q2-uncensored.service`, and only when a request
-names its ID: no alias leads to it, because its license forbids serving it to
-anyone other than its licensee. Asking for the other model switches the pair,
-which means a full reload (about 4 minutes cold) each way.
+`simple-ai-deepseek@deepseek41-q2-uncensored.service`.
+
+- With nothing loaded, `code:smart` and `class:big` (and the regular ID)
+  load the regular model.
+- Only a request naming the uncensored ID loads it. From then on it also
+  answers `code:smart`, `class:big` and the regular ID, and the runner reports
+  both IDs as loaded.
+- That lasts until something stops its unit: an admin unload, another engine
+  taking halo2's GPU, halo2 sleeping, or the unit crashing. Nothing restarts
+  it for a regular request; the next one loads the regular model.
+
+Each switch is a full reload, about 4.5 minutes cold. Its license forbids
+serving it to anyone other than its licensee, so keep the gateway from
+letting others name its ID.
 
 ## Measured (2026-12-21, no H2H, one cable at 20 Gb/s x2 and one at 10)
 
