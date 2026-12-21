@@ -4,6 +4,8 @@
 //! `PUT /resource-reservations/{group}` with `{"holder", "ttl_secs"}` returns
 //! once the group's engines are stopped; repeat it to renew.
 //! `DELETE /resource-reservations/{group}?holder=...` releases it.
+//! `GET /resource-reservations/{group}` returns the live holder, or null; the
+//! other rank of a split model reads which variant to load from it.
 //! Every call needs `Authorization: Bearer <reservations.token>`.
 
 use std::sync::Arc;
@@ -28,7 +30,7 @@ const MAX_TTL_SECS: u64 = 3600;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new().route(
         "/resource-reservations/{group}",
-        put(reserve).delete(release),
+        put(reserve).delete(release).get(holder),
     )
 }
 
@@ -103,6 +105,18 @@ async fn reserve(
             .into_response(),
         Err(error) => error.into_response(),
     }
+}
+
+async fn holder(
+    State(state): State<Arc<AppState>>,
+    Path(group): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return denied();
+    }
+    let holder = state.engine_registry.reservation_holder(&group);
+    Json(json!({"group": group, "holder": holder})).into_response()
 }
 
 async fn release(

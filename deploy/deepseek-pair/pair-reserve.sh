@@ -6,13 +6,16 @@
 #                                         once halo1's own models are stopped
 #   pair-reserve.sh renew   [runner-url]  renew the reservation and keep halo1 awake
 #   pair-reserve.sh release [runner-url]  give the GPU back to halo1's runner
+#   pair-reserve.sh holder  [runner-url]  print the current holder, or nothing
 #
 # runner-url defaults to halo1's runner on the LAN; rank 1 passes its local one.
+# The holder is deepseek-pair:<model folder> (PAIR_HOLDER, set by the units),
+# which tells rank 1 what to load.
 # The token is the runner's [reservations] token, in a file readable only by
 # the user.
 set -euo pipefail
 
-ACTION=${1:?usage: pair-reserve.sh acquire|renew|release [runner-url]}
+ACTION=${1:?usage: pair-reserve.sh acquire|renew|release|holder [runner-url]}
 RUNNER=${2:-${PAIR_PEER_RUNNER:-http://192.168.1.102:8080}}
 IDLE_MANAGER=${IDLE_MANAGER:-http://192.168.1.101:8090}
 NODE=${PAIR_PEER_NODE:-strix-halo-01}
@@ -47,7 +50,14 @@ acquire)
         sleep 5
     done
     keepalive
-    reserve 900
+    # The previous variant's reservation can outlive it by a renewal, up to
+    # its TTL; keep trying past that.
+    deadline=$((SECONDS + TTL + 60))
+    until reserve 900; do
+        (( SECONDS < deadline )) || { echo "could not reserve $GROUP on $RUNNER" >&2; exit 1; }
+        keepalive
+        sleep 5
+    done
     echo "reserved $GROUP on $RUNNER for $HOLDER"
     ;;
 renew)
@@ -58,6 +68,11 @@ release)
     curl -s -m 10 -o /dev/null -X DELETE \
         "$RUNNER/resource-reservations/$GROUP?holder=$HOLDER" \
         -H "Authorization: Bearer $(token)" || true
+    ;;
+holder)
+    # Fails, printing nothing, while the runner is unreachable.
+    body=$(curl -s -f -m 5 "$RUNNER/resource-reservations/$GROUP" -H "Authorization: Bearer $(token)")
+    python3 -I -c 'import json, sys; print(json.loads(sys.argv[1]).get("holder") or "")' "$body"
     ;;
 *)
     echo "unknown action $ACTION" >&2

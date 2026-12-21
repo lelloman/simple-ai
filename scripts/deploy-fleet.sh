@@ -267,8 +267,8 @@ deploy_host() {
         if rg -q '^\[engines.halogen\]' "$config_path"; then
             echo "[DRY-RUN] Would install the on-demand Halogen user service (weights/image must be staged)"
         fi
-        if rg -q 'simple-ai-deepseek.service' "$config_path"; then
-            echo "[DRY-RUN] Would install DeepSeek pair rank 0 (simple-ai-deepseek.service, started by the runner)"
+        if rg -q 'simple-ai-deepseek@' "$config_path"; then
+            echo "[DRY-RUN] Would install DeepSeek pair rank 0 (simple-ai-deepseek@.service, started by the runner)"
         fi
         if rg -q '^\[reservations\]' "$config_path"; then
             echo "[DRY-RUN] Would install and start DeepSeek pair rank 1 (simple-ai-deepseek-rank1.service)"
@@ -360,7 +360,7 @@ deploy_host() {
     # DeepSeek V4.1 Flash pair (deploy/deepseek-pair): rank 0 where the runner
     # serves it, rank 1 where the runner accepts GPU reservations. Hosts must be
     # prepared once with setup-host.sh and build-usb4-provider.sh.
-    if rg -q 'simple-ai-deepseek.service|^\[reservations\]' "$config_path"; then
+    if rg -q 'simple-ai-deepseek@|^\[reservations\]' "$config_path"; then
         local pair="$PROJECT_DIR/deploy/deepseek-pair"
         ssh "$ssh_target" "mkdir -p ~/.config/systemd/user '$deploy_dir/deepseek-pair'"
         # Rename into place: bash reads a running script as it goes, so
@@ -368,8 +368,10 @@ deploy_host() {
         ssh "$ssh_target" "mkdir -p '$deploy_dir/deepseek-pair/.incoming'"
         scp -q "$pair/gufo-rank.sh" "$pair/pair-reserve.sh" "$pair/build-usb4-provider.sh" "$ssh_target:$deploy_dir/deepseek-pair/.incoming/"
         ssh "$ssh_target" "cd '$deploy_dir/deepseek-pair' && for f in .incoming/*.sh; do chmod +x \"\$f\" && mv -f \"\$f\" .; done"
-        if rg -q 'simple-ai-deepseek.service' "$config_path"; then
-            scp -q "$pair/simple-ai-deepseek.service" "$ssh_target:~/.config/systemd/user/"
+        if rg -q 'simple-ai-deepseek@' "$config_path"; then
+            scp -q "$pair/simple-ai-deepseek@.service" "$ssh_target:~/.config/systemd/user/"
+            # Before 2026-12-21 rank 0 was a plain unit serving one variant.
+            ssh "$ssh_target" "rm -f ~/.config/systemd/user/simple-ai-deepseek.service && systemctl --user daemon-reload"
         fi
         if rg -q '^\[reservations\]' "$config_path"; then
             scp -q "$pair/simple-ai-deepseek-rank1.service" "$ssh_target:~/.config/systemd/user/"

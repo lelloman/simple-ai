@@ -135,7 +135,7 @@ display_name = "DeepSeek V4.1 Flash (Gufo, halo1+halo2)"
 model_path = "/home/lelloman/gufo-models/deepseek41-q2/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"
 enabled = true
 base_url = "http://127.0.0.1:8732"
-service = "simple-ai-deepseek.service"
+service = "simple-ai-deepseek@deepseek41-q2.service"
 model_id = "deepseek-v4.1-flash-ud-q2-k-xl"
 served_model = "DeepSeek V4.1 Flash"
 context_length = 262144
@@ -149,6 +149,19 @@ shutdown_timeout_secs = 240
 [model_routes."deepseek-v4.1-flash-ud-q2-k-xl"]
 engine = "halogen"
 engine_model = "deepseek-v4.1-flash-ud-q2-k-xl"
+
+# dealignai's uncensored edits patched into the same files (see
+# deploy/deepseek-pair/uncensored). Only by its exact ID, never behind an
+# alias: its license forbids serving it to anyone but its licensee.
+[[engines.halogen.variants]]
+model_id = "deepseek-v4.1-flash-uncensored-ud-q2-k-xl"
+service = "simple-ai-deepseek@deepseek41-q2-uncensored.service"
+display_name = "DeepSeek V4.1 Flash Uncensored (Gufo, halo1+halo2)"
+model_path = "/home/lelloman/gufo-models/deepseek41-q2-uncensored/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"
+
+[model_routes."deepseek-v4.1-flash-uncensored-ud-q2-k-xl"]
+engine = "halogen"
+engine_model = "deepseek-v4.1-flash-uncensored-ud-q2-k-xl"
 
 # Flash-Next on Halogen, code:smart until 2026-12-21:
 # [engines.halogen]

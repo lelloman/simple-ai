@@ -2,15 +2,18 @@
 # Runs one rank of DeepSeek V4.1 Flash split across halo1 and halo2 over the
 # USB4 RDMA link, in Gufo's container, and supervises it.
 #
-#   gufo-rank.sh 0   on halo2: serves HTTP on loopback; simple-ai-deepseek.service
-#   gufo-rank.sh 1   on halo1: waits for rank 0, then runs its half of the model
+#   gufo-rank.sh 0 <folder>   on halo2: serves HTTP on loopback; simple-ai-deepseek@<folder>
+#   gufo-rank.sh 1            on halo1: waits until halo2 reserves halo1's GPU,
+#                             then runs its half of the folder the reservation names
 #
+# <folder> is a model folder under $MODELS: deepseek41-q2 (Unsloth's
+# UD-Q2_K_XL) or deepseek41-q2-uncensored (see uncensored/README.md).
 # Both ranks must get the same model, options and files, or they refuse to pair.
 # While rank 1 is paired it keeps halo1's GPU reserved and halo1 awake, so its
 # runner can't load another model on top of the 107 GiB it holds.
 set -euo pipefail
 
-RANK=${1:?usage: gufo-rank.sh 0|1}
+RANK=${1:?usage: gufo-rank.sh 0 <folder> | 1}
 HERE=$(cd "$(dirname "$0")" && pwd)
 IMAGE=${GUFO_IMAGE:-ghcr.io/gufo-org/toolboxes/gufo-runtime:0.44.0}
 RANK0_PAIR=${GUFO_RANK0_PAIR:-192.168.1.103:29600}
@@ -21,10 +24,21 @@ MODELS=${GUFO_MODELS:-$HOME/gufo-models}
 USB4=${GUFO_USB4:-$HOME/gufo-usb4}
 PROVIDER=$USB4/rdma-core/build/lib/libusb4_rdma-rdmav65.so
 NAME=simple-ai-deepseek-rank$RANK
-# Folder under $MODELS: deepseek41-q2 is Unsloth's UD-Q2_K_XL as published;
-# deepseek41-q2-uncensored is the same files with dealignai's edits patched in
-# (see uncensored/README.md). Both ranks must use the same one.
-VARIANT=${GUFO_VARIANT:-deepseek41-q2-uncensored}
+LOCAL_RUNNER=http://127.0.0.1:8080
+
+if [[ $RANK == 0 ]]; then
+    VARIANT=${2:?usage: gufo-rank.sh 0 <folder>}
+else
+    # The reservation's holder, deepseek-pair:<folder>, says what rank 0 runs.
+    until holder=$("$HERE/pair-reserve.sh" holder "$LOCAL_RUNNER" 2>/dev/null) &&
+        [[ $holder == deepseek-pair:* ]]; do
+        sleep 3
+    done
+    VARIANT=${holder#deepseek-pair:}
+    export PAIR_HOLDER=$holder
+    echo "halo2 reserved this GPU for $VARIANT"
+fi
+[[ $VARIANT =~ ^[a-z0-9][a-z0-9.-]*$ && $VARIANT != *..* ]] || { echo "bad model folder '$VARIANT'" >&2; exit 1; }
 M=/models/$VARIANT
 
 for f in "$PROVIDER" "$USB4/tp.token" "$MODELS/$VARIANT/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"; do
@@ -48,7 +62,7 @@ stop() {
     # A graceful stop lets the peer exit cleanly too.
     podman stop -t 120 "$NAME" >/dev/null 2>&1 || true
     podman rm -f "$NAME" >/dev/null 2>&1 || true
-    [[ $RANK == 1 ]] && "$HERE/pair-reserve.sh" release http://127.0.0.1:8080
+    [[ $RANK == 1 ]] && "$HERE/pair-reserve.sh" release "$LOCAL_RUNNER"
     return 0
 }
 trap 'stop; exit 143' TERM INT
@@ -82,10 +96,28 @@ running() {
 while running; do
     if [[ $RANK == 0 ]]; then
         "$HERE/pair-reserve.sh" renew
-    elif podman logs "$NAME" 2>&1 | grep -q 'event=tp_paired'; then
-        "$HERE/pair-reserve.sh" renew http://127.0.0.1:8080
+    else
+        # Once halo2 switched folders or released, this half is stale: stop
+        # it, and never renew a reservation rank 0 has given up. A missing one
+        # can also be halo1's runner restarting, which forgets reservations
+        # until rank 0's next renewal, so allow it 30 s.
+        current=$("$HERE/pair-reserve.sh" holder "$LOCAL_RUNNER" 2>/dev/null) || current=$PAIR_HOLDER
+        if [[ -n $current && $current != "$PAIR_HOLDER" ]] || (( ${missing:=0} >= 3 )); then
+            echo "reservation is now '${current:-none}'; stopping $VARIANT"
+            break
+        fi
+        if [[ -z $current ]]; then
+            missing=$((missing + 1))
+            sleep 10 &
+            wait $! || true
+            continue
+        fi
+        missing=0
+        if podman logs "$NAME" 2>&1 | grep -q 'event=tp_paired'; then
+            "$HERE/pair-reserve.sh" renew "$LOCAL_RUNNER"
+        fi
     fi
-    sleep 30 &
+    sleep 10 &
     wait $! || true
 done
 

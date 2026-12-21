@@ -1,4 +1,5 @@
-//! One checkpoint served by an on-demand Halogen systemd user service.
+//! Checkpoints served by on-demand systemd user services running Halogen or
+//! Gufo: one at a time, all on the same loopback URL, each with its own unit.
 //! GPU ownership and in-flight stream leases belong to EngineRegistry.
 use super::{ChatCompletionStream, EngineHealth, InferenceEngine, ModelInfo};
 use crate::{
@@ -20,9 +21,18 @@ use std::{
 };
 use tokio::{process::Command, sync::Mutex};
 
+/// One servable checkpoint: the main model or one of `variants`.
+struct Checkpoint {
+    model_id: String,
+    service: String,
+    display_name: Option<String>,
+    model_path: Option<String>,
+}
+
 pub struct HalogenEngine {
     revisions: super::revision::Revisions,
     config: HalogenEngineConfig,
+    checkpoints: Vec<Checkpoint>,
     client: reqwest::Client,
     lifecycle: Mutex<()>,
     expected_running: AtomicBool,
@@ -39,10 +49,29 @@ impl HalogenEngine {
                 "Halogen's unauthenticated API must bind to loopback".into(),
             ));
         }
-        if config.service.starts_with('-')
-            || !config.service.ends_with(".service")
-            || config.service.contains('/')
-            || config.model_id.is_empty()
+        let checkpoints: Vec<Checkpoint> = std::iter::once(Checkpoint {
+            model_id: config.model_id.clone(),
+            service: config.service.clone(),
+            display_name: config.display_name.clone(),
+            model_path: config.model_path.clone(),
+        })
+        .chain(config.variants.iter().map(|v| Checkpoint {
+            model_id: v.model_id.clone(),
+            service: v.service.clone(),
+            display_name: v.display_name.clone(),
+            model_path: v.model_path.clone(),
+        }))
+        .collect();
+        let bad_unit = |s: &str| s.starts_with('-') || !s.ends_with(".service") || s.contains('/');
+        let duplicate = checkpoints.iter().enumerate().any(|(i, a)| {
+            checkpoints[..i]
+                .iter()
+                .any(|b| a.model_id.eq_ignore_ascii_case(&b.model_id) || a.service == b.service)
+        });
+        if checkpoints
+            .iter()
+            .any(|c| bad_unit(&c.service) || c.model_id.is_empty())
+            || duplicate
             || config.served_model.is_empty()
             || config.batch_size == 0
             || config.context_length == 0
@@ -54,6 +83,7 @@ impl HalogenEngine {
         Ok(Self {
             revisions: Default::default(),
             config,
+            checkpoints,
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .build()
@@ -63,14 +93,19 @@ impl HalogenEngine {
         })
     }
 
-    fn check_model(&self, id: &str) -> Result<()> {
-        if id != self.config.model_id {
-            return Err(Error::ModelNotFound(id.into()));
-        }
-        Ok(())
+    fn check_model(&self, id: &str) -> Result<&Checkpoint> {
+        self.checkpoints
+            .iter()
+            .find(|c| c.model_id == id)
+            .ok_or_else(|| Error::ModelNotFound(id.into()))
     }
 
-    async fn ready(&self) -> bool {
+    /// Whether `checkpoint` is up and answering. With variants the URL and
+    /// served name are shared, so its own unit must be the active one.
+    async fn ready(&self, checkpoint: &Checkpoint) -> bool {
+        if self.checkpoints.len() > 1 && self.unit_state(&checkpoint.service).await != "active" {
+            return false;
+        }
         let check = async {
             let health = self
                 .client
@@ -111,24 +146,24 @@ impl HalogenEngine {
         )
     }
 
-    async fn start_unit(&self) -> Result<()> {
+    async fn start_unit(&self, service: &str) -> Result<()> {
         // A failed unit keeps its failed state until reset; clear it first.
         let _ = Command::new("systemctl")
-            .args(["--user", "reset-failed", "--", &self.config.service])
+            .args(["--user", "reset-failed", "--", service])
             .kill_on_drop(true)
             .output()
             .await;
-        self.control("start", self.config.startup_timeout_secs)
+        self.control(service, "start", self.config.startup_timeout_secs)
             .await
     }
 
     /// `systemctl is-active` state: active, activating, deactivating,
     /// inactive, failed, or empty when systemctl can't be run.
-    async fn unit_state(&self) -> String {
+    async fn unit_state(&self, service: &str) -> String {
         let output = tokio::time::timeout(
             Duration::from_secs(5),
             Command::new("systemctl")
-                .args(["--user", "is-active", "--", &self.config.service])
+                .args(["--user", "is-active", "--", service])
                 .kill_on_drop(true)
                 .output(),
         )
@@ -139,11 +174,11 @@ impl HalogenEngine {
         }
     }
 
-    async fn control(&self, action: &str, timeout: u64) -> Result<()> {
+    async fn control(&self, service: &str, action: &str, timeout: u64) -> Result<()> {
         let output = tokio::time::timeout(
             Duration::from_secs(timeout),
             Command::new("systemctl")
-                .args(["--user", action, "--", &self.config.service])
+                .args(["--user", action, "--", service])
                 .kill_on_drop(true)
                 .output(),
         )
@@ -285,120 +320,145 @@ impl InferenceEngine for HalogenEngine {
     }
     async fn health_check(&self) -> Result<EngineHealth> {
         let _guard = self.lifecycle.lock().await;
-        let ready = self.ready().await;
-        if ready && !self.revisions.attempted(&self.config.model_id) {
-            if let Some(path) = &self.config.model_path {
-                self.revisions
-                    .load(&self.config.model_id, std::path::Path::new(path))
-                    .await;
+        let mut running = None;
+        for checkpoint in &self.checkpoints {
+            if self.ready(checkpoint).await {
+                running = Some(checkpoint);
+                break;
             }
         }
-        if ready {
+        if let Some(checkpoint) = running {
+            if !self.revisions.attempted(&checkpoint.model_id) {
+                if let Some(path) = &checkpoint.model_path {
+                    self.revisions
+                        .load(&checkpoint.model_id, std::path::Path::new(path))
+                        .await;
+                }
+            }
             self.expected_running.store(true, Ordering::SeqCst);
         }
         Ok(EngineHealth {
-            is_healthy: ready || !self.expected_running.load(Ordering::SeqCst),
+            is_healthy: running.is_some() || !self.expected_running.load(Ordering::SeqCst),
             version: Some("halogen-managed".into()),
-            models_loaded: if ready {
-                vec![self.config.model_id.clone()]
-            } else {
-                vec![]
-            },
+            models_loaded: running.map(|c| c.model_id.clone()).into_iter().collect(),
         })
     }
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        Ok(vec![ModelInfo {
-            revision: self.revisions.get(&self.config.model_id),
-            id: self.config.model_id.clone(),
-            name: self
-                .config
-                .display_name
-                .clone()
-                .unwrap_or_else(|| "Qwen3.8 Flash Next Uncensored (Halogen)".into()),
-            size_bytes: None,
-            parameter_count: None,
-            context_length: Some(self.config.context_length),
-            quantization: Some(self.config.quantization.clone()),
-            modified_at: None,
-            reasoning: Some(match self.config.api {
-                ManagedServerApi::Halogen => ReasoningCapabilities {
-                    supported_efforts: vec![
-                        ReasoningEffort::None,
-                        ReasoningEffort::Low,
-                        ReasoningEffort::Medium,
-                        ReasoningEffort::Xhigh,
-                    ],
-                    supports_thinking_budget: true,
-                    default_effort: Some(ReasoningEffort::Xhigh),
-                    default_thinking_budget_tokens: None,
-                },
-                ManagedServerApi::Gufo => ReasoningCapabilities {
-                    supported_efforts: vec![
-                        ReasoningEffort::None,
-                        ReasoningEffort::Minimal,
-                        ReasoningEffort::Low,
-                        ReasoningEffort::Medium,
-                        ReasoningEffort::High,
-                        ReasoningEffort::Xhigh,
-                        ReasoningEffort::Max,
-                    ],
-                    supports_thinking_budget: true,
-                    default_effort: Some(ReasoningEffort::High),
-                    default_thinking_budget_tokens: None,
-                },
-            }),
-        }])
+        Ok(self
+            .checkpoints
+            .iter()
+            .enumerate()
+            .map(|(i, checkpoint)| ModelInfo {
+                revision: self.revisions.get(&checkpoint.model_id),
+                id: checkpoint.model_id.clone(),
+                name: checkpoint.display_name.clone().unwrap_or_else(|| {
+                    if i == 0 {
+                        "Qwen3.8 Flash Next Uncensored (Halogen)".into()
+                    } else {
+                        checkpoint.model_id.clone()
+                    }
+                }),
+                size_bytes: None,
+                parameter_count: None,
+                context_length: Some(self.config.context_length),
+                quantization: Some(self.config.quantization.clone()),
+                modified_at: None,
+                reasoning: Some(match self.config.api {
+                    ManagedServerApi::Halogen => ReasoningCapabilities {
+                        supported_efforts: vec![
+                            ReasoningEffort::None,
+                            ReasoningEffort::Low,
+                            ReasoningEffort::Medium,
+                            ReasoningEffort::Xhigh,
+                        ],
+                        supports_thinking_budget: true,
+                        default_effort: Some(ReasoningEffort::Xhigh),
+                        default_thinking_budget_tokens: None,
+                    },
+                    ManagedServerApi::Gufo => ReasoningCapabilities {
+                        supported_efforts: vec![
+                            ReasoningEffort::None,
+                            ReasoningEffort::Minimal,
+                            ReasoningEffort::Low,
+                            ReasoningEffort::Medium,
+                            ReasoningEffort::High,
+                            ReasoningEffort::Xhigh,
+                            ReasoningEffort::Max,
+                        ],
+                        supports_thinking_budget: true,
+                        default_effort: Some(ReasoningEffort::High),
+                        default_thinking_budget_tokens: None,
+                    },
+                }),
+            })
+            .collect())
     }
     async fn get_model(&self, id: &str) -> Result<Option<ModelInfo>> {
         Ok(self.list_models().await?.into_iter().find(|m| m.id == id))
     }
     async fn load_model(&self, id: &str) -> Result<()> {
-        self.check_model(id)?;
+        let checkpoint = self.check_model(id)?;
+        let service = checkpoint.service.as_str();
         let _guard = self.lifecycle.lock().await;
-        if self.ready().await {
+        if self.ready(checkpoint).await {
             if !self.revisions.attempted(id) {
-                if let Some(path) = &self.config.model_path {
+                if let Some(path) = &checkpoint.model_path {
                     self.revisions.load(id, std::path::Path::new(path)).await;
                 }
             }
             self.expected_running.store(true, Ordering::SeqCst);
             return Ok(());
         }
-        if let Some(path) = &self.config.model_path {
+        // Variants share the URL and the hardware: stop whichever else runs.
+        // The registry has already drained its requests.
+        for other in self.checkpoints.iter().filter(|c| c.service != service) {
+            if !matches!(
+                self.unit_state(&other.service).await.as_str(),
+                "inactive" | "failed"
+            ) {
+                tracing::info!(stopping = %other.service, starting = %service, "Switching managed checkpoint");
+                self.control(&other.service, "stop", self.config.shutdown_timeout_secs)
+                    .await?;
+            }
+            self.revisions.clear(&other.model_id);
+        }
+        if let Some(path) = &checkpoint.model_path {
             self.revisions.load(id, std::path::Path::new(path)).await;
         }
         self.expected_running.store(true, Ordering::SeqCst);
         // Starting an already active unit preserves its in-flight requests.
-        self.start_unit().await?;
+        self.start_unit(service).await?;
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.config.startup_timeout_secs);
         // A unit that was active but already dying ignores the start above;
         // start it once more after it stops, and give up if it stops again.
         let mut restarts_left = 1;
         while tokio::time::Instant::now() < deadline {
-            if self.ready().await {
+            if self.ready(checkpoint).await {
                 return Ok(());
             }
-            if matches!(self.unit_state().await.as_str(), "inactive" | "failed") {
+            if matches!(
+                self.unit_state(service).await.as_str(),
+                "inactive" | "failed"
+            ) {
                 if restarts_left == 0 {
                     break;
                 }
                 restarts_left -= 1;
                 tracing::warn!(
-                    service = %self.config.service,
+                    %service,
                     "Managed service stopped before it was ready; starting it again"
                 );
-                self.start_unit().await?;
+                self.start_unit(service).await?;
                 continue;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        self.control("stop", self.config.shutdown_timeout_secs)
+        self.control(service, "stop", self.config.shutdown_timeout_secs)
             .await?;
         self.expected_running.store(false, Ordering::SeqCst);
         Err(Error::LoadFailed(format!(
-            "{} stopped or missed the startup deadline before it was ready",
-            self.config.service
+            "{service} stopped or missed the startup deadline before it was ready"
         )))
     }
     async fn unload_model(&self, id: &str) -> Result<()> {
@@ -407,11 +467,18 @@ impl InferenceEngine for HalogenEngine {
     }
     async fn quiesce(&self) -> Result<()> {
         let _guard = self.lifecycle.lock().await;
-        // Stop the unit even before health becomes ready, including after runner restart.
-        self.control("stop", self.config.shutdown_timeout_secs)
+        // Stop every unit even before health becomes ready, including after
+        // a runner restart.
+        for checkpoint in &self.checkpoints {
+            self.control(
+                &checkpoint.service,
+                "stop",
+                self.config.shutdown_timeout_secs,
+            )
             .await?;
+            self.revisions.clear(&checkpoint.model_id);
+        }
         self.expected_running.store(false, Ordering::SeqCst);
-        self.revisions.clear(&self.config.model_id);
         Ok(())
     }
     async fn chat_completion(
@@ -606,6 +673,7 @@ mod tests {
             batch_size: 4,
             startup_timeout_secs: 5,
             shutdown_timeout_secs: 5,
+            variants: vec![],
         }
     }
     fn request(extra: Value) -> ChatCompletionRequest {
@@ -724,6 +792,63 @@ mod tests {
         let reasoning = model.reasoning.unwrap();
         assert_eq!(reasoning.default_effort, Some(ReasoningEffort::High));
         assert!(reasoning.supported_efforts.contains(&ReasoningEffort::Max));
+    }
+    fn with_variant(mut config: HalogenEngineConfig) -> HalogenEngineConfig {
+        config.variants = vec![crate::config::HalogenVariant {
+            model_id: "uncensored-variant".into(),
+            service: "simple-ai-halogen@variant.service".into(),
+            display_name: Some("The variant".into()),
+            model_path: None,
+        }];
+        config
+    }
+    #[tokio::test]
+    async fn variants_are_listed_and_served_under_the_shared_name() {
+        let engine =
+            HalogenEngine::new(with_variant(config("http://127.0.0.1:8731".into()))).unwrap();
+        let models = engine.list_models().await.unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["uncensored-iq4xs", "uncensored-variant"]);
+        assert_eq!(models[1].name, "The variant");
+        assert_eq!(models[1].context_length, Some(262144));
+        let body = engine
+            .request_body("uncensored-variant", &request(json!({})), false)
+            .unwrap();
+        assert_eq!(body["model"], "halogen-qwen3.8-flash-next");
+        assert!(matches!(
+            engine.request_body("something-else", &request(json!({})), false),
+            Err(Error::ModelNotFound(_))
+        ));
+    }
+    #[tokio::test]
+    async fn a_variant_is_not_ready_unless_its_own_unit_is_active() {
+        // The shared URL answers, but no such unit runs in the test.
+        let server = ready_server().await;
+        let engine = HalogenEngine::new(with_variant(config(server.uri()))).unwrap();
+        assert!(engine
+            .health_check()
+            .await
+            .unwrap()
+            .models_loaded
+            .is_empty());
+        // Without variants the URL alone decides, as before.
+        let single = HalogenEngine::new(config(server.uri())).unwrap();
+        assert_eq!(
+            single.health_check().await.unwrap().models_loaded,
+            ["uncensored-iq4xs"]
+        );
+    }
+    #[test]
+    fn variants_need_their_own_id_and_unit() {
+        let mut same_unit = with_variant(config("http://127.0.0.1:8731".into()));
+        same_unit.variants[0].service = "simple-ai-halogen.service".into();
+        assert!(HalogenEngine::new(same_unit).is_err());
+        let mut same_id = with_variant(config("http://127.0.0.1:8731".into()));
+        same_id.variants[0].model_id = "Uncensored-IQ4XS".into();
+        assert!(HalogenEngine::new(same_id).is_err());
+        let mut bad_unit = with_variant(config("http://127.0.0.1:8731".into()));
+        bad_unit.variants[0].service = "-x.service".into();
+        assert!(HalogenEngine::new(bad_unit).is_err());
     }
     #[test]
     fn images_pass_only_when_the_service_has_its_vision_tower() {

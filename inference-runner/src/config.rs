@@ -181,6 +181,22 @@ pub struct HalogenEngineConfig {
     pub startup_timeout_secs: u64,
     #[serde(default = "default_vllm_shutdown_timeout_secs")]
     pub shutdown_timeout_secs: u64,
+    /// More checkpoints served the same way, one at a time: each has its own
+    /// unit, and loading one stops the others. Everything not listed here
+    /// (URL, served name, context, timeouts) is shared with the main model.
+    #[serde(default)]
+    pub variants: Vec<HalogenVariant>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HalogenVariant {
+    pub model_id: String,
+    pub service: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub model_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -1065,11 +1081,28 @@ mod tests {
         ));
         let pair = halo2.engines.halogen.as_ref().unwrap();
         assert_eq!(pair.api, ManagedServerApi::Gufo);
-        assert_eq!(pair.service, "simple-ai-deepseek.service");
+        assert_eq!(pair.service, "simple-ai-deepseek@deepseek41-q2.service");
         assert_eq!(
             halo2.aliases.mappings["code:smart"],
             halo2.model_routes[&pair.model_id].engine_model
         );
+        // The uncensored variant is routed by its own ID and no alias leads to it.
+        let [uncensored] = pair.variants.as_slice() else {
+            panic!("expected one variant");
+        };
+        assert_eq!(
+            uncensored.service,
+            "simple-ai-deepseek@deepseek41-q2-uncensored.service"
+        );
+        assert_eq!(
+            halo2.model_routes[&uncensored.model_id].engine_model,
+            uncensored.model_id
+        );
+        assert!(halo2
+            .aliases
+            .mappings
+            .values()
+            .all(|target| !target.eq_ignore_ascii_case(&uncensored.model_id)));
         assert!(halo2.reservations.is_none());
         let halo1 = load(include_str!(
             "../../deploy/halogen/halo1.runner.example.toml"

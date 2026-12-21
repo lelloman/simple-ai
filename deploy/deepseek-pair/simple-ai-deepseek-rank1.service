@@ -1,6 +1,6 @@
-# halo1: rank 1 of the DeepSeek V4.1 Flash pair. It waits for rank 0 on halo2
-# without using GPU memory, runs its half once paired, and exits when rank 0
-# stops; systemd then starts it waiting again.
+# halo1: rank 1 of the DeepSeek V4.1 Flash pair. It waits until halo2 reserves
+# halo1's GPU, loads the model folder the reservation names, runs its half
+# once paired, and exits when rank 0 stops; systemd then starts it waiting again.
 [Unit]
 Description=DeepSeek V4.1 Flash pair, rank 1 (Gufo, halo1)
 After=network-online.target
@@ -10,6 +10,7 @@ Type=simple
 ExecStart=%h/deepseek-pair/gufo-rank.sh 1
 Restart=always
 RestartSec=10
+SuccessExitStatus=143
 TimeoutStopSec=180
 
 [Install]
