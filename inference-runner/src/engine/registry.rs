@@ -724,7 +724,17 @@ impl EngineRegistry {
                 }
             }
             tracing::info!(engine = %engine_type, idle_secs = after.as_secs(), "Unloading idle engine");
-            gate.clear_owner();
+            // Another engine of the group may own it (co-resident models).
+            let prefix = format!("{engine_type}\0");
+            let owned = gate
+                .owner
+                .read()
+                .expect("resource owner lock poisoned")
+                .as_deref()
+                .is_none_or(|owner| owner.starts_with(&prefix));
+            if owned {
+                gate.clear_owner();
+            }
             if let Err(error) = engine.quiesce().await {
                 tracing::error!(engine = %engine_type, %error, "Idle unload failed");
                 continue;
@@ -1129,6 +1139,21 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(registry.unload_idle_engines().await.is_empty());
         drop(registry.acquire_model("code").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn idle_unload_leaves_the_group_to_the_engine_that_took_it() {
+        let (registry, events) = fake_registry().await;
+        registry.set_idle_unload("code", Duration::from_millis(100));
+        drop(registry.acquire_model("code").await.unwrap());
+        // tag takes the shared GPU, which stops code.
+        drop(registry.acquire_model("tag").await.unwrap());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(registry.unload_idle_engines().await.is_empty());
+        assert!(!events.lock().unwrap().contains(&"unload tag".to_string()));
+        let gate = registry.resource_gates.read().await["gpu"].clone();
+        let owner = gate.owner.read().unwrap().clone();
+        assert!(owner.is_some_and(|owner| owner.starts_with("tag\0")));
     }
 
     #[tokio::test]

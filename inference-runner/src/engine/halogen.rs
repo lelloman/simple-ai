@@ -726,7 +726,6 @@ mod tests {
             batch_size: 4,
             startup_timeout_secs: 5,
             shutdown_timeout_secs: 5,
-            idle_unload_secs: None,
             variants: vec![],
         }
     }

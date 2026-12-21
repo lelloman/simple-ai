@@ -467,6 +467,7 @@ mod tests {
             device_vram_mib: Default::default(),
             min_residency_secs: 0,
             engine_resources: Default::default(),
+            engine_idle_unload_secs: Default::default(),
             ocr: OcrConfig::default(),
             reservations: None,
         }

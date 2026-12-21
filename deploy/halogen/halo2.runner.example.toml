@@ -115,6 +115,14 @@ halogen = "gpu:0"
 decisions = "gpu:0"
 llama_cpp = "gpu:0"
 
+# A loaded model holds the whole GPU (and Dinonoma keeps CI off this halo),
+# so unload after 30 minutes without a request. The unload never cuts a
+# request short: it waits until nothing is in flight or queued.
+[engine_idle_unload_secs]
+halogen = 1800
+llama_cpp = 1800
+decisions = 1800
+
 [engines.decisions]
 enabled = true
 compose_command = ["podman", "compose"]
@@ -145,9 +153,6 @@ batch_size = 2
 # Waking halo1, waiting for its in-flight work, pairing and loading 93 GiB a side.
 startup_timeout_secs = 1000
 shutdown_timeout_secs = 240
-# Both halos stay held while it's loaded (and Fucina CI drained from them),
-# so stop the pair after 30 minutes without a request.
-idle_unload_secs = 1800
 
 [model_routes."deepseek-v4.1-flash-ud-q2-k-xl"]
 engine = "halogen"

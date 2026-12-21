@@ -27,7 +27,7 @@ weights and about 107 GiB of GPU memory in all.
    3 minutes cold.
 4. While they run, both sides renew the reservation every 10 s and keep halo1
    awake. When the runner stops DeepSeek (30 minutes without a request,
-   `idle_unload_secs`; another GPU engine on halo2; an admin unload), rank 1
+   `engine_idle_unload_secs`; another GPU engine on halo2; an admin unload), rank 1
    exits and restarts waiting, the reservation is released, and halo1 serves
    `class:fast` again. If halo2 disappears, the
    reservation expires after 3 minutes.

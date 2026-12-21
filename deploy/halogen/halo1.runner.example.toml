@@ -138,6 +138,14 @@ halogen = "gpu:0"
 decisions = "gpu:0"
 llama_cpp = "gpu:0"
 
+# A loaded model holds the whole GPU (and Dinonoma keeps CI off this halo),
+# so unload after 30 minutes without a request. The unload never cuts a
+# request short: it waits until nothing is in flight or queued.
+[engine_idle_unload_secs]
+llama_cpp = 1800
+decisions = 1800
+halogen = 1800
+
 [engines.decisions]
 enabled = false  # halo1 serves only class:fast (2026-12-10)
 compose_command = ["podman", "compose"]

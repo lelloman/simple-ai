@@ -42,6 +42,12 @@ pub struct Config {
     /// Engine type to exclusive resource group (for example `cuda:0`).
     #[serde(default)]
     pub engine_resources: HashMap<String, String>,
+    /// Engine type to seconds without a request before its models unload.
+    /// Each engine needs an `engine_resources` entry: the unload takes the
+    /// group's gate, so it never cuts in-flight or queued work short.
+    /// Unlisted engines stay loaded until something else stops them.
+    #[serde(default)]
+    pub engine_idle_unload_secs: HashMap<String, u64>,
     /// One exact local model per engine allowed to share a device residency cohort.
     /// Unlisted engines/models retain exclusive swap semantics.
     #[serde(default)]
@@ -181,11 +187,6 @@ pub struct HalogenEngineConfig {
     pub startup_timeout_secs: u64,
     #[serde(default = "default_vllm_shutdown_timeout_secs")]
     pub shutdown_timeout_secs: u64,
-    /// Stop the running checkpoint after this long without a request. None
-    /// keeps it loaded until something else stops it. Needs an
-    /// `engine_resources` entry: the unload waits for nothing in flight.
-    #[serde(default)]
-    pub idle_unload_secs: Option<u64>,
     /// More checkpoints served the same way, one at a time: each has its own
     /// unit, and loading one stops the others. Everything not listed here
     /// (URL, served name, context, timeouts) is shared with the main model.
@@ -1087,8 +1088,10 @@ mod tests {
         let pair = halo2.engines.halogen.as_ref().unwrap();
         assert_eq!(pair.api, ManagedServerApi::Gufo);
         assert_eq!(pair.service, "simple-ai-deepseek@deepseek41-q2.service");
-        assert_eq!(pair.idle_unload_secs, Some(1800));
-        assert!(halo2.engine_resources.contains_key("halogen"));
+        for engine in ["halogen", "llama_cpp", "decisions"] {
+            assert_eq!(halo2.engine_idle_unload_secs[engine], 1800);
+            assert!(halo2.engine_resources.contains_key(engine));
+        }
         assert_eq!(
             halo2.aliases.mappings["code:smart"],
             halo2.model_routes[&pair.model_id].engine_model
@@ -1116,6 +1119,7 @@ mod tests {
         ));
         assert!(halo1.reservations.is_some());
         assert_eq!(halo1.engine_resources["llama_cpp"], "gpu:0");
+        assert_eq!(halo1.engine_idle_unload_secs["llama_cpp"], 1800);
     }
 
     #[test]
