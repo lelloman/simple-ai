@@ -27,6 +27,38 @@ pub struct EngineRegistry {
     /// Woken when what the runner advertises changes outside a request, so
     /// the gateway hears about it before the next heartbeat.
     pub status_changed: tokio::sync::Notify,
+    /// Per engine type: when its last lease was taken or ended.
+    last_used: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// Per engine type: unload after this long without a lease.
+    idle_unload: StdRwLock<HashMap<String, Duration>>,
+}
+
+/// Marks its engine as used when the lease starts and again when it ends.
+struct UseMark {
+    last_used: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    engine: String,
+}
+
+impl UseMark {
+    fn new(last_used: &Arc<std::sync::Mutex<HashMap<String, Instant>>>, engine: &str) -> Self {
+        last_used
+            .lock()
+            .unwrap()
+            .insert(engine.to_owned(), Instant::now());
+        Self {
+            last_used: last_used.clone(),
+            engine: engine.to_owned(),
+        }
+    }
+}
+
+impl Drop for UseMark {
+    fn drop(&mut self) {
+        self.last_used
+            .lock()
+            .unwrap()
+            .insert(std::mem::take(&mut self.engine), Instant::now());
+    }
 }
 
 /// A peer's hold on a whole resource group. The group's engines are stopped
@@ -229,6 +261,10 @@ impl ResourceGate {
 pub struct ModelLease {
     pub engine: Arc<dyn InferenceEngine>,
     pub engine_model: String,
+    // Before the resource guard: fields drop in order, so the lease's end is
+    // recorded before the gate frees and the idle unloader never sees an old
+    // timestamp on a free gate.
+    _use: UseMark,
     _resource_guard: Option<OwnedRwLockReadGuard<()>>,
     _batch: Option<BatchPermit>,
 }
@@ -246,6 +282,8 @@ impl EngineRegistry {
             min_residency: StdRwLock::new(Duration::ZERO),
             reservations: Default::default(),
             status_changed: tokio::sync::Notify::new(),
+            last_used: Default::default(),
+            idle_unload: Default::default(),
         }
     }
 
@@ -598,12 +636,105 @@ impl EngineRegistry {
         })
         .await
         .map_err(|e| crate::error::Error::Internal(e.to_string()))??;
+        let use_mark = UseMark::new(&self.last_used, target.engine_type());
         Ok(ModelLease {
             engine: target,
             engine_model,
+            _use: use_mark,
             _resource_guard: resource_guard,
             _batch: batch,
         })
+    }
+
+    /// Unload `engine` once it has gone `after` without a lease. It must have
+    /// a resource group: the unload takes the group's gate, so it never cuts
+    /// in-flight or queued work short.
+    pub fn set_idle_unload(&self, engine: &str, after: Duration) {
+        self.idle_unload
+            .write()
+            .unwrap()
+            .insert(engine.to_owned(), after);
+    }
+
+    /// Checks every `every` for engines idle past their `set_idle_unload`.
+    pub fn spawn_idle_unloader(self: &Arc<Self>, every: Duration) {
+        let this = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(this) = this.upgrade() else { return };
+                this.unload_idle_engines().await;
+            }
+        });
+    }
+
+    /// One pass of the idle unloader; returns the engines it stopped.
+    pub async fn unload_idle_engines(&self) -> Vec<String> {
+        let limits = self.idle_unload.read().unwrap().clone();
+        let mut stopped = vec![];
+        for (engine_type, after) in limits {
+            let idle_since = |this: &Self| {
+                *this
+                    .last_used
+                    .lock()
+                    .unwrap()
+                    // A model found loaded at startup counts from first sight.
+                    .entry(engine_type.clone())
+                    .or_insert_with(Instant::now)
+            };
+            if idle_since(self).elapsed() < after {
+                continue;
+            }
+            let Some(engine) = self.get(&engine_type).await else {
+                continue;
+            };
+            let Some(group) = self
+                .engine_resources
+                .read()
+                .await
+                .get(&engine_type)
+                .cloned()
+            else {
+                tracing::warn!(engine = %engine_type, "Idle unload needs a resource group; skipped");
+                continue;
+            };
+            if self.reservation_holder(&group).is_some() {
+                continue; // A reservation has already stopped it.
+            }
+            let Some(gate) = self.resource_gates.read().await.get(&group).cloned() else {
+                continue;
+            };
+            if !gate.batches.lock().unwrap().waiting.is_empty() {
+                continue; // Someone is queued for this group.
+            }
+            // Held leases keep the read side; never wait for them.
+            let Ok(guard) = gate.lock.clone().try_write_owned() else {
+                continue;
+            };
+            if idle_since(self).elapsed() < after {
+                continue;
+            }
+            match engine.health_check().await {
+                Ok(health) if health.models_loaded.is_empty() => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(engine = %engine_type, %error, "Idle unload: health check failed; stopping anyway");
+                }
+            }
+            tracing::info!(engine = %engine_type, idle_secs = after.as_secs(), "Unloading idle engine");
+            gate.clear_owner();
+            if let Err(error) = engine.quiesce().await {
+                tracing::error!(engine = %engine_type, %error, "Idle unload failed");
+                continue;
+            }
+            drop(guard);
+            self.last_used.lock().unwrap().remove(&engine_type);
+            self.status_changed.notify_one();
+            stopped.push(engine_type);
+        }
+        stopped
     }
 
     /// Holder of a live reservation of `group`, granted or still waiting.
@@ -973,6 +1104,30 @@ mod tests {
         assert!(events.lock().unwrap().contains(&"unload tag".to_string()));
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(registry.reservation_holder("gpu").is_none());
+        drop(registry.acquire_model("code").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn idle_unload_waits_for_leases_and_the_idle_time() {
+        let (registry, events) = fake_registry().await;
+        registry.set_idle_unload("code", Duration::from_millis(200));
+        let unloaded = |events: &Arc<std::sync::Mutex<Vec<String>>>| {
+            events.lock().unwrap().contains(&"unload code".to_string())
+        };
+        // In use for longer than the limit: never unloaded under a lease.
+        let lease = registry.acquire_model("code").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(registry.unload_idle_engines().await.is_empty());
+        assert!(!unloaded(&events));
+        // The limit counts from the lease's end.
+        drop(lease);
+        assert!(registry.unload_idle_engines().await.is_empty());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(registry.unload_idle_engines().await, ["code"]);
+        assert!(unloaded(&events));
+        // Nothing loaded any more: nothing to do, and requests load it again.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(registry.unload_idle_engines().await.is_empty());
         drop(registry.acquire_model("code").await.unwrap());
     }
 

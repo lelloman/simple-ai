@@ -421,7 +421,15 @@ impl InferenceEngine for HalogenEngine {
         self.config.batch_size
     }
     async fn health_check(&self) -> Result<EngineHealth> {
-        let _guard = self.lifecycle.lock().await;
+        // A load or stop holds the lock for minutes; /health and heartbeats
+        // must not wait for it. Nothing is ready to serve meanwhile.
+        let Ok(_guard) = self.lifecycle.try_lock() else {
+            return Ok(EngineHealth {
+                is_healthy: true,
+                version: Some("halogen-managed".into()),
+                models_loaded: vec![],
+            });
+        };
         let mut running = None;
         for checkpoint in &self.checkpoints {
             if self.ready(checkpoint).await {
@@ -718,6 +726,7 @@ mod tests {
             batch_size: 4,
             startup_timeout_secs: 5,
             shutdown_timeout_secs: 5,
+            idle_unload_secs: None,
             variants: vec![],
         }
     }
@@ -895,6 +904,18 @@ mod tests {
             engine.resolve("uncensored-variant").await.unwrap().model_id,
             "uncensored-variant"
         );
+    }
+    #[tokio::test]
+    async fn health_answers_at_once_while_a_load_holds_the_lifecycle() {
+        let server = ready_server().await;
+        let engine = HalogenEngine::new(config(server.uri())).unwrap();
+        let _loading = engine.lifecycle.lock().await;
+        let health = tokio::time::timeout(Duration::from_secs(1), engine.health_check())
+            .await
+            .expect("health_check waited for the lifecycle lock")
+            .unwrap();
+        assert!(health.is_healthy);
+        assert!(health.models_loaded.is_empty());
     }
     #[test]
     fn variants_need_their_own_id_and_unit() {

@@ -25,10 +25,11 @@ weights and about 107 GiB of GPU memory in all.
    the folder from the reservation, starts, pairs over the cable and both
    load their halves: about 45 s from a warm page cache,
    3 minutes cold.
-4. While they run, both sides renew the reservation every 30 s and keep halo1
-   awake. When the runner stops DeepSeek (idle timeout, or another GPU engine
-   on halo2), rank 1 exits and restarts waiting, the reservation is
-   released, and halo1 serves `class:fast` again. If halo2 disappears, the
+4. While they run, both sides renew the reservation every 10 s and keep halo1
+   awake. When the runner stops DeepSeek (30 minutes without a request,
+   `idle_unload_secs`; another GPU engine on halo2; an admin unload), rank 1
+   exits and restarts waiting, the reservation is released, and halo1 serves
+   `class:fast` again. If halo2 disappears, the
    reservation expires after 3 minutes.
 
 halo1's runner keeps reservations in memory: restarting it while the pair runs
@@ -48,8 +49,9 @@ of the same engine (`[[engines.halogen.variants]]`), served by
 - Only a request naming the uncensored ID loads it. From then on it also
   answers `code:smart`, `class:big` and the regular ID, and the runner reports
   both IDs as loaded.
-- That lasts until something stops its unit: an admin unload, another engine
-  taking halo2's GPU, halo2 sleeping, or the unit crashing. Nothing restarts
+- That lasts until something stops its unit: 30 minutes without a request,
+  an admin unload, another engine taking halo2's GPU, halo2 powering off, or
+  the unit crashing. Nothing restarts
   it for a regular request; the next one loads the regular model.
 
 Each switch is a full reload, about 4.5 minutes cold. Its license forbids

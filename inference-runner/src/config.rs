@@ -181,6 +181,11 @@ pub struct HalogenEngineConfig {
     pub startup_timeout_secs: u64,
     #[serde(default = "default_vllm_shutdown_timeout_secs")]
     pub shutdown_timeout_secs: u64,
+    /// Stop the running checkpoint after this long without a request. None
+    /// keeps it loaded until something else stops it. Needs an
+    /// `engine_resources` entry: the unload waits for nothing in flight.
+    #[serde(default)]
+    pub idle_unload_secs: Option<u64>,
     /// More checkpoints served the same way, one at a time: each has its own
     /// unit, and loading one stops the others. Everything not listed here
     /// (URL, served name, context, timeouts) is shared with the main model.
@@ -1082,6 +1087,8 @@ mod tests {
         let pair = halo2.engines.halogen.as_ref().unwrap();
         assert_eq!(pair.api, ManagedServerApi::Gufo);
         assert_eq!(pair.service, "simple-ai-deepseek@deepseek41-q2.service");
+        assert_eq!(pair.idle_unload_secs, Some(1800));
+        assert!(halo2.engine_resources.contains_key("halogen"));
         assert_eq!(
             halo2.aliases.mappings["code:smart"],
             halo2.model_routes[&pair.model_id].engine_model

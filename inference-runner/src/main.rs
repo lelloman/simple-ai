@@ -132,6 +132,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             halogen.base_url,
             halogen.batch_size
         );
+        if let Some(secs) = halogen.idle_unload_secs {
+            if !config.engine_resources.contains_key("halogen") {
+                return Err(
+                    "engines.halogen.idle_unload_secs needs an engine_resources entry for halogen"
+                        .into(),
+                );
+            }
+            registry.set_idle_unload("halogen", std::time::Duration::from_secs(secs));
+            registry.spawn_idle_unloader(std::time::Duration::from_secs(30));
+            tracing::info!("Halogen unloads after {secs} s without a request");
+        }
     }
     if let Some(ref ollama_config) = config.engines.ollama {
         if ollama_config.enabled {

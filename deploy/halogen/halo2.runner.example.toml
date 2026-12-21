@@ -145,6 +145,9 @@ batch_size = 2
 # Waking halo1, waiting for its in-flight work, pairing and loading 93 GiB a side.
 startup_timeout_secs = 1000
 shutdown_timeout_secs = 240
+# Both halos stay held while it's loaded (and Fucina CI drained from them),
+# so stop the pair after 30 minutes without a request.
+idle_unload_secs = 1800
 
 [model_routes."deepseek-v4.1-flash-ud-q2-k-xl"]
 engine = "halogen"
