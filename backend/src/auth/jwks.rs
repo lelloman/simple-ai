@@ -378,6 +378,85 @@ mod tests {
         assert!(primary_only.validate_token(&token).await.is_err());
     }
 
+    /// The deployed path: discovery, then RS256 keys built from JWKS `n`/`e`
+    /// components. A malformed key is skipped rather than panicking, and a
+    /// token signed with another algorithm is refused.
+    #[tokio::test]
+    async fn jwks_rsa_components_validate_rs256_tokens() {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        use serde_json::json;
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let oidc = MockServer::start().await;
+        Mock::given(path("/.well-known/openid-configuration"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jwks_uri": format!("{}/jwks", oidc.uri())})),
+            )
+            .mount(&oidc)
+            .await;
+        let mut jwks: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/test-oidc-jwks.json")).unwrap();
+        jwks["keys"].as_array_mut().unwrap().push(json!({
+            "kid": "broken-key", "kty": "RSA", "alg": "RS256", "n": "!!not-base64!!", "e": "AQAB"
+        }));
+        Mock::given(path("/jwks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(jwks))
+            .mount(&oidc)
+            .await;
+
+        let config = AppOidcConfig {
+            issuer: oidc.uri(),
+            audience: "simple-ai".into(),
+            additional_audiences: vec![],
+            android_client_id: None,
+            role_claim_path: "roles".into(),
+            admin_role: "admin".into(),
+            admin_users: vec![],
+        };
+        let client = JwksClient::new(&config).await.unwrap();
+        assert!(client.keys.read().await.contains_key("test-key"));
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let claims = json!({
+            "sub": "test-user", "iss": oidc.uri(), "aud": "simple-ai",
+            "iat": now - 60, "exp": now + 600, "roles": ["admin"]
+        });
+        let private = include_bytes!("../../tests/fixtures/test-oidc-private.pem");
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("test-key".into());
+        let token = encode(
+            &header,
+            &claims,
+            &EncodingKey::from_rsa_pem(private).unwrap(),
+        )
+        .unwrap();
+        let user = client.validate_token(&token).await.unwrap();
+        assert_eq!(user.sub, "test-user");
+        assert!(user.is_admin());
+
+        let mut hs256 = Header::new(Algorithm::HS256);
+        hs256.kid = Some("test-key".into());
+        let forged = encode(&hs256, &claims, &EncodingKey::from_secret(b"secret")).unwrap();
+        assert!(client.validate_token(&forged).await.is_err());
+
+        header.kid = Some("broken-key".into());
+        let token = encode(
+            &header,
+            &claims,
+            &EncodingKey::from_rsa_pem(private).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            client.validate_token(&token).await,
+            Err(AuthError::KeyNotFound(_))
+        ));
+    }
+
     fn empty_headers() -> HeaderMap {
         HeaderMap::new()
     }
