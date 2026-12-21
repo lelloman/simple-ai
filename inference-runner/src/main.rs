@@ -368,9 +368,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // Start server
     let addr = format!("{}:{}", config.api.host, config.api.port);
-    tracing::info!("Listening on {}", addr);
-
     let listener = simple_server::http::bind(&addr).await?;
+    // The address bound: with port 0, the one the system picked.
+    tracing::info!("Listening on {}", listener.local_addr()?);
     lifecycle.service(
         "http",
         simple_server::web::serve(listener, app, lifecycle.shutdown()),
