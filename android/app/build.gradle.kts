@@ -148,7 +148,7 @@ dependencies {
     implementation("com.lelloman:lellodesign-compose:0.8.0")
     implementation("androidx.compose.material:material-icons-core")
     implementation("net.openid:appauth:0.11.1")
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -171,7 +171,7 @@ dependencies {
     implementation(libs.llamacpp.kotlin)
 
     // ONNX Runtime for transformer models (NLU classification)
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.29.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     // JSON serialization
     implementation(libs.kotlinx.serialization.json)
