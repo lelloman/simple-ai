@@ -21,9 +21,13 @@ MODELS=${GUFO_MODELS:-$HOME/gufo-models}
 USB4=${GUFO_USB4:-$HOME/gufo-usb4}
 PROVIDER=$USB4/rdma-core/build/lib/libusb4_rdma-rdmav65.so
 NAME=simple-ai-deepseek-rank$RANK
-M=/models/deepseek41-q2
+# Folder under $MODELS: deepseek41-q2 is Unsloth's UD-Q2_K_XL as published;
+# deepseek41-q2-uncensored is the same files with dealignai's edits patched in
+# (see uncensored/README.md). Both ranks must use the same one.
+VARIANT=${GUFO_VARIANT:-deepseek41-q2-uncensored}
+M=/models/$VARIANT
 
-for f in "$PROVIDER" "$USB4/tp.token" "$MODELS/deepseek41-q2/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"; do
+for f in "$PROVIDER" "$USB4/tp.token" "$MODELS/$VARIANT/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"; do
     [[ -r $f ]] || { echo "missing $f" >&2; exit 1; }
 done
 devices=()

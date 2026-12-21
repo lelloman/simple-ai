@@ -1,7 +1,8 @@
 # DeepSeek V4.1 Flash on halo1 + halo2
 
-`code:smart` is DeepSeek V4.1 Flash (Unsloth `UD-Q2_K_XL`, 335 GB) split in
-half across the two Strix Halos by [Gufo](https://github.com/gufo-org/gufo)
+`code:smart` is DeepSeek V4.1 Flash (Unsloth `UD-Q2_K_XL`, 335 GB, with
+dealignai's uncensoring edits patched in: see [uncensored/](uncensored/README.md))
+split in half across the two Strix Halos by [Gufo](https://github.com/gufo-org/gufo)
 0.44.0, over two USB4 cables carrying RDMA. Each machine holds about 93 GiB of
 weights and about 107 GiB of GPU memory in all.
 
@@ -48,7 +49,9 @@ Once per machine, as described in each script's header:
    firewall ports, GTT size. halo2 needed Secure Boot turned off in the BIOS,
    because its MOK enrollment never showed.
 2. The model in `~/gufo-models/deepseek41-q2` (`UD-Q2_K_XL/`, the DSpark
-   drafter and `mmproj-BF16.gguf`), checked against Gufo's `models.lock.json`.
+   drafter and `mmproj-BF16.gguf`), checked against Gufo's `models.lock.json`,
+   and its patched copy in `~/gufo-models/deepseek41-q2-uncensored`, which
+   `gufo-rank.sh` loads (`GUFO_VARIANT` picks the folder).
    `--model` is given as a file path, because Gufo only resolves the
    `deepseek41-q2` ID for files installed with `gufo model install`.
 3. `./build-usb4-provider.sh`: the image's rdma-core has no USB4 provider.
@@ -70,6 +73,14 @@ journalctl --user -u simple-ai-deepseek-rank1 -f       # halo1
 ```
 
 `event=tp_paired ... transport=rdma` in either log means the pair is up.
+
+## Going back to the censored model
+
+Set `VARIANT` in `gufo-rank.sh` back to `deepseek41-q2` (or set
+`GUFO_VARIANT=deepseek41-q2` in a drop-in for both units), install it on both
+machines, then restart `simple-ai-deepseek-rank1` on halo1 and stop
+`simple-ai-deepseek` and restart `simple-ai-runner` on halo2. Both folders stay
+on disk; the patched one shares all but 1.2 GB with the original.
 
 ## Rolling back to Flash-Next
 
