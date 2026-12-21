@@ -1,0 +1,16 @@
+# halo2: rank 0 of the DeepSeek V4.1 Flash pair, serving code:smart on
+# 127.0.0.1:8732. The runner starts and stops it on demand; never enable it.
+# Starting it wakes halo1 and reserves its GPU first, so its runner stops its
+# own models before rank 1 loads its half.
+[Unit]
+Description=DeepSeek V4.1 Flash pair, rank 0 (Gufo, halo2)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=%h/deepseek-pair/pair-reserve.sh acquire
+ExecStart=%h/deepseek-pair/gufo-rank.sh 0
+ExecStopPost=%h/deepseek-pair/pair-reserve.sh release
+TimeoutStartSec=1000
+TimeoutStopSec=180
+Restart=no

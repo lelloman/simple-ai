@@ -1,0 +1,79 @@
+# DeepSeek V4.1 Flash on halo1 + halo2
+
+`code:smart` is DeepSeek V4.1 Flash (Unsloth `UD-Q2_K_XL`, 335 GB) split in
+half across the two Strix Halos by [Gufo](https://github.com/gufo-org/gufo)
+0.44.0, over two USB4 cables carrying RDMA. Each machine holds about 93 GiB of
+weights and about 107 GiB of GPU memory in all.
+
+| | halo2 (rank 0) | halo1 (rank 1) |
+| --- | --- | --- |
+| Unit | `simple-ai-deepseek.service`, started by the runner | `simple-ai-deepseek-rank1.service`, enabled |
+| Serves | HTTP on `127.0.0.1:8732` | nothing; waits for rank 0 |
+| Pairing | listens on `192.168.1.103:29600-29602` | connects to it |
+| USB4 address (`tbv0`) | `192.168.240.2` | `192.168.240.1` |
+
+## How a request gets served
+
+1. A `code:smart` request reaches halo2's runner, whose `halogen` engine runs
+   in Gufo mode (`api = "gufo"`) and starts `simple-ai-deepseek.service`.
+2. `pair-reserve.sh acquire` wakes halo1 through idle-manager and reserves its
+   GPU through halo1's runner (`PUT /resource-reservations/gpu:0`). halo1's
+   runner finishes in-flight work, stops Qwen4/gemma and stops advertising
+   them, so `class:fast` goes to the RTX meanwhile.
+3. `gufo-rank.sh 0` starts rank 0. Rank 1, already waiting on halo1, pairs over
+   the cable and both load their halves: about 45 s from a warm page cache,
+   3 minutes cold.
+4. While they run, both sides renew the reservation every 30 s and keep halo1
+   awake. When the runner stops DeepSeek (idle timeout, or another GPU engine
+   on halo2), rank 1 exits and restarts waiting, the reservation is
+   released, and halo1 serves `class:fast` again. If halo2 disappears, the
+   reservation expires after 3 minutes.
+
+halo1's runner keeps reservations in memory: restarting it while the pair runs
+drops the reservation until the next renewal, 30 s at most.
+
+## Measured (2026-12-21, no H2H, one cable at 20 Gb/s x2 and one at 10)
+
+- RDMA link: 34.2 Gbit/s (`ib_write_bw`, 4 MiB writes).
+- Decode with DSpark: 34-45 tokens/s for one user.
+- Prefill: about 1,480 tokens/s at 8K tokens.
+- Load: 187 s the first time, which includes hashing the files.
+
+## Setting up a host
+
+Once per machine, as described in each script's header:
+
+1. `sudo ./setup-host.sh`, then reboot: Linux 7.3, the donnerkeule RDMA driver
+   with `thunderbolt_net` blacklisted, the `tbv0` dummy device, memory limits,
+   firewall ports, GTT size. halo2 needed Secure Boot turned off in the BIOS,
+   because its MOK enrollment never showed.
+2. The model in `~/gufo-models/deepseek41-q2` (`UD-Q2_K_XL/`, the DSpark
+   drafter and `mmproj-BF16.gguf`), checked against Gufo's `models.lock.json`.
+   `--model` is given as a file path, because Gufo only resolves the
+   `deepseek41-q2` ID for files installed with `gufo model install`.
+3. `./build-usb4-provider.sh`: the image's rdma-core has no USB4 provider.
+4. The same pairing secret in `~/gufo-usb4/tp.token` on both machines
+   (`head -c 32 /dev/urandom`, mode 600).
+5. The same reservation token in `~/.config/simple-ai/reservation.token` on
+   both machines (mode 600), and as `[reservations] token` in halo1's runner
+   config.
+
+`scripts/deploy-fleet.sh` then installs the scripts and units with the runner.
+
+## Checks
+
+```sh
+cat /sys/bus/thunderbolt/devices/*-2/rx_speed          # each cable's speed
+ls /sys/class/infiniband                               # usb4_rdma0, 1, 5, 6
+journalctl --user -u simple-ai-deepseek -f             # halo2
+journalctl --user -u simple-ai-deepseek-rank1 -f       # halo1
+```
+
+`event=tp_paired ... transport=rdma` in either log means the pair is up.
+
+## Rolling back to Flash-Next
+
+In halo2's runner config, restore the commented Halogen block and point
+`code:smart` at `qwen3.8-flash-next-uncensored-iq4xs`, then redeploy halo2.
+Flash-Next's weights and `simple-ai-halogen.service` are still on halo2.
+halo1's rank 1 can stay: it waits without using GPU memory.

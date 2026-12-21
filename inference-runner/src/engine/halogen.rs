@@ -2,7 +2,7 @@
 //! GPU ownership and in-flight stream leases belong to EngineRegistry.
 use super::{ChatCompletionStream, EngineHealth, InferenceEngine, ModelInfo};
 use crate::{
-    config::HalogenEngineConfig,
+    config::{HalogenEngineConfig, ManagedServerApi},
     error::{Error, Result},
 };
 use async_trait::async_trait;
@@ -111,6 +111,34 @@ impl HalogenEngine {
         )
     }
 
+    async fn start_unit(&self) -> Result<()> {
+        // A failed unit keeps its failed state until reset; clear it first.
+        let _ = Command::new("systemctl")
+            .args(["--user", "reset-failed", "--", &self.config.service])
+            .kill_on_drop(true)
+            .output()
+            .await;
+        self.control("start", self.config.startup_timeout_secs)
+            .await
+    }
+
+    /// `systemctl is-active` state: active, activating, deactivating,
+    /// inactive, failed, or empty when systemctl can't be run.
+    async fn unit_state(&self) -> String {
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new("systemctl")
+                .args(["--user", "is-active", "--", &self.config.service])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        match output {
+            Ok(Ok(output)) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            _ => String::new(),
+        }
+    }
+
     async fn control(&self, action: &str, timeout: u64) -> Result<()> {
         let output = tokio::time::timeout(
             Duration::from_secs(timeout),
@@ -153,29 +181,21 @@ impl HalogenEngine {
         let obj = body.as_object_mut().expect("chat request is an object");
         // Optional null fields are not equivalent to omission for upstream defaults.
         obj.retain(|_, v| !v.is_null());
+        // Gufo rejects null message fields such as `tool_calls: null` on a
+        // user turn; omitting them means the same to both servers.
+        if let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) {
+            for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+                message.retain(|_, v| !v.is_null());
+            }
+        }
         obj.insert("model".into(), json!(self.config.served_model));
         obj.insert("stream".into(), json!(streaming));
         if streaming {
             obj.insert("stream_options".into(), json!({"include_usage":true}));
         }
-        let effort = match request.reasoning_effort.unwrap_or(ReasoningEffort::Xhigh) {
-            ReasoningEffort::None => "none",
-            ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
-            ReasoningEffort::Medium => "medium",
-            _ => "xhigh",
-        };
-        obj.insert(
-            "reasoning_effort".into(),
-            json!(if request.thinking_budget_tokens == Some(0) {
-                "none"
-            } else {
-                effort
-            }),
-        );
-        // Halogen uses omitted/null for unlimited; simple-ai uses -1.
-        obj.remove("thinking_budget_tokens");
-        if let Some(budget) = request.thinking_budget_tokens.filter(|n| *n >= 0) {
-            obj.insert("max_thinking_tokens".into(), json!(budget));
+        match self.config.api {
+            ManagedServerApi::Halogen => halogen_reasoning(obj, request),
+            ManagedServerApi::Gufo => gufo_reasoning(obj, request),
         }
         Ok(body)
     }
@@ -207,6 +227,51 @@ impl HalogenEngine {
             return Err(Error::UpstreamResponse { status, body });
         }
         Ok(response)
+    }
+}
+
+fn halogen_reasoning(obj: &mut serde_json::Map<String, Value>, request: &ChatCompletionRequest) {
+    let effort = match request.reasoning_effort.unwrap_or(ReasoningEffort::Xhigh) {
+        ReasoningEffort::None => "none",
+        ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        _ => "xhigh",
+    };
+    obj.insert(
+        "reasoning_effort".into(),
+        json!(if request.thinking_budget_tokens == Some(0) {
+            "none"
+        } else {
+            effort
+        }),
+    );
+    // Halogen uses omitted/null for unlimited; simple-ai uses -1.
+    obj.remove("thinking_budget_tokens");
+    if let Some(budget) = request.thinking_budget_tokens.filter(|n| *n >= 0) {
+        obj.insert("max_thinking_tokens".into(), json!(budget));
+    }
+}
+
+/// Gufo takes every effort level and `reasoning_budget_tokens`, and returns 400
+/// when thinking is off and a budget is set, so a zero budget or effort `none`
+/// turns thinking off and drops the budget. Without an effort, the server's
+/// default applies (DeepSeek V4.1: high).
+fn gufo_reasoning(obj: &mut serde_json::Map<String, Value>, request: &ChatCompletionRequest) {
+    obj.remove("thinking_budget_tokens");
+    obj.remove("reasoning_effort");
+    let budget = request.thinking_budget_tokens;
+    let effort = match request.reasoning_effort {
+        _ if budget == Some(0) => Some("none"),
+        None | Some(ReasoningEffort::Default) => None,
+        Some(effort) => Some(effort.as_str()),
+    };
+    if let Some(effort) = effort {
+        obj.insert("reasoning_effort".into(), json!(effort));
+    }
+    if effort != Some("none") {
+        if let Some(budget) = budget.filter(|n| *n > 0) {
+            obj.insert("reasoning_budget_tokens".into(), json!(budget));
+        }
     }
 }
 
@@ -245,22 +310,42 @@ impl InferenceEngine for HalogenEngine {
         Ok(vec![ModelInfo {
             revision: self.revisions.get(&self.config.model_id),
             id: self.config.model_id.clone(),
-            name: "Qwen3.8 Flash Next Uncensored (Halogen)".into(),
+            name: self
+                .config
+                .display_name
+                .clone()
+                .unwrap_or_else(|| "Qwen3.8 Flash Next Uncensored (Halogen)".into()),
             size_bytes: None,
             parameter_count: None,
             context_length: Some(self.config.context_length),
             quantization: Some(self.config.quantization.clone()),
             modified_at: None,
-            reasoning: Some(ReasoningCapabilities {
-                supported_efforts: vec![
-                    ReasoningEffort::None,
-                    ReasoningEffort::Low,
-                    ReasoningEffort::Medium,
-                    ReasoningEffort::Xhigh,
-                ],
-                supports_thinking_budget: true,
-                default_effort: Some(ReasoningEffort::Xhigh),
-                default_thinking_budget_tokens: None,
+            reasoning: Some(match self.config.api {
+                ManagedServerApi::Halogen => ReasoningCapabilities {
+                    supported_efforts: vec![
+                        ReasoningEffort::None,
+                        ReasoningEffort::Low,
+                        ReasoningEffort::Medium,
+                        ReasoningEffort::Xhigh,
+                    ],
+                    supports_thinking_budget: true,
+                    default_effort: Some(ReasoningEffort::Xhigh),
+                    default_thinking_budget_tokens: None,
+                },
+                ManagedServerApi::Gufo => ReasoningCapabilities {
+                    supported_efforts: vec![
+                        ReasoningEffort::None,
+                        ReasoningEffort::Minimal,
+                        ReasoningEffort::Low,
+                        ReasoningEffort::Medium,
+                        ReasoningEffort::High,
+                        ReasoningEffort::Xhigh,
+                        ReasoningEffort::Max,
+                    ],
+                    supports_thinking_budget: true,
+                    default_effort: Some(ReasoningEffort::High),
+                    default_thinking_budget_tokens: None,
+                },
             }),
         }])
     }
@@ -284,22 +369,37 @@ impl InferenceEngine for HalogenEngine {
         }
         self.expected_running.store(true, Ordering::SeqCst);
         // Starting an already active unit preserves its in-flight requests.
-        self.control("start", self.config.startup_timeout_secs)
-            .await?;
+        self.start_unit().await?;
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.config.startup_timeout_secs);
+        // A unit that was active but already dying ignores the start above;
+        // start it once more after it stops, and give up if it stops again.
+        let mut restarts_left = 1;
         while tokio::time::Instant::now() < deadline {
             if self.ready().await {
                 return Ok(());
+            }
+            if matches!(self.unit_state().await.as_str(), "inactive" | "failed") {
+                if restarts_left == 0 {
+                    break;
+                }
+                restarts_left -= 1;
+                tracing::warn!(
+                    service = %self.config.service,
+                    "Managed service stopped before it was ready; starting it again"
+                );
+                self.start_unit().await?;
+                continue;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         self.control("stop", self.config.shutdown_timeout_secs)
             .await?;
         self.expected_running.store(false, Ordering::SeqCst);
-        Err(Error::LoadFailed(
-            "Halogen did not become ready before the startup deadline".into(),
-        ))
+        Err(Error::LoadFailed(format!(
+            "{} stopped or missed the startup deadline before it was ready",
+            self.config.service
+        )))
     }
     async fn unload_model(&self, id: &str) -> Result<()> {
         self.check_model(id)?;
@@ -325,7 +425,7 @@ impl InferenceEngine for HalogenEngine {
             .json()
             .await
             .map_err(|e| Error::Communication(e.to_string()))?;
-        let mut metrics = Metrics::new(id, self.config.context_length);
+        let mut metrics = Metrics::new(id, self.config.context_length, self.config.api);
         metrics.observe(&value);
         let mut response: ChatCompletionResponse =
             serde_json::from_value(value).map_err(|e| Error::Communication(e.to_string()))?;
@@ -341,7 +441,7 @@ impl InferenceEngine for HalogenEngine {
         let response = self.send(id, request, true).await?;
         let state = StreamState {
             response,
-            decoder: Decoder::new(id, self.config.context_length),
+            decoder: Decoder::new(id, self.config.context_length, self.config.api),
         };
         Ok(Box::pin(stream::try_unfold(
             state,
@@ -374,10 +474,10 @@ struct StreamState {
 }
 struct Metrics(InferenceMetrics);
 impl Metrics {
-    fn new(id: &str, ctx: u32) -> Self {
+    fn new(id: &str, ctx: u32, api: ManagedServerApi) -> Self {
         Self(InferenceMetrics {
             resolved_model: Some(id.into()),
-            engine_type: Some("halogen".into()),
+            engine_type: Some(api.as_str().into()),
             context_window: Some(ctx),
             ..Default::default()
         })
@@ -414,12 +514,12 @@ struct Decoder {
     metrics: Metrics,
 }
 impl Decoder {
-    fn new(id: &str, ctx: u32) -> Self {
+    fn new(id: &str, ctx: u32, api: ManagedServerApi) -> Self {
         Self {
             buffer: vec![],
             pending: VecDeque::new(),
             done: false,
-            metrics: Metrics::new(id, ctx),
+            metrics: Metrics::new(id, ctx, api),
         }
     }
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
@@ -492,6 +592,8 @@ mod tests {
     };
     fn config(url: String) -> HalogenEngineConfig {
         HalogenEngineConfig {
+            api: ManagedServerApi::Halogen,
+            display_name: None,
             enabled: true,
             model_path: None,
             base_url: url,
@@ -571,6 +673,59 @@ mod tests {
             .is_err());
     }
     #[test]
+    fn gufo_gets_every_effort_and_its_own_budget_field() {
+        let mut gufo = config("http://127.0.0.1:8731".into());
+        gufo.api = ManagedServerApi::Gufo;
+        let engine = HalogenEngine::new(gufo).unwrap();
+        let body = |extra| {
+            engine
+                .request_body("uncensored-iq4xs", &request(extra), false)
+                .unwrap()
+        };
+        // No effort: the server default applies, and -1 is unlimited.
+        let b = body(json!({"thinking_budget_tokens":-1}));
+        assert!(b.get("reasoning_effort").is_none());
+        assert!(b.get("reasoning_budget_tokens").is_none());
+        assert!(b.get("thinking_budget_tokens").is_none());
+        let b = body(json!({"reasoning_effort":"high","thinking_budget_tokens":64}));
+        assert_eq!(b["reasoning_effort"], "high");
+        assert_eq!(b["reasoning_budget_tokens"], 64);
+        assert!(b.get("max_thinking_tokens").is_none());
+        assert_eq!(
+            body(json!({"reasoning_effort":"max"}))["reasoning_effort"],
+            "max"
+        );
+        assert_eq!(
+            body(json!({"reasoning_effort":"minimal"}))["reasoning_effort"],
+            "minimal"
+        );
+        // Thinking off never carries a budget: Gufo rejects the pair.
+        for extra in [
+            json!({"thinking_budget_tokens":0,"reasoning_effort":"high"}),
+            json!({"reasoning_effort":"none","thinking_budget_tokens":64}),
+        ] {
+            let b = body(extra);
+            assert_eq!(b["reasoning_effort"], "none");
+            assert!(b.get("reasoning_budget_tokens").is_none());
+        }
+    }
+    #[tokio::test]
+    async fn gufo_reports_its_name_and_efforts() {
+        let mut gufo = config("http://127.0.0.1:8731".into());
+        gufo.api = ManagedServerApi::Gufo;
+        gufo.display_name = Some("DeepSeek V4.1 Flash (Gufo pair)".into());
+        let model = HalogenEngine::new(gufo)
+            .unwrap()
+            .list_models()
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(model.name, "DeepSeek V4.1 Flash (Gufo pair)");
+        let reasoning = model.reasoning.unwrap();
+        assert_eq!(reasoning.default_effort, Some(ReasoningEffort::High));
+        assert!(reasoning.supported_efforts.contains(&ReasoningEffort::Max));
+    }
+    #[test]
     fn images_pass_only_when_the_service_has_its_vision_tower() {
         let picture = json!([
             {"type": "text", "text": "what is this?"},
@@ -597,7 +752,7 @@ mod tests {
         let raw=concat!("data: {\"model\":\"upstream\",\"choices\":[{\"delta\":{\"reasoning_content\":\"think\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}\r\n\r\n",
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":24597,\"completion_tokens\":128},\"timings\":{\"prompt_ms\":507.0,\"predicted_ms\":2738.6,\"prompt_per_second\":305.72,\"predicted_per_second\":46.739,\"cache_n\":24442}}\n\n",
             "data: [DONE]\n\n");
-        let mut decoder = Decoder::new("public", 262144);
+        let mut decoder = Decoder::new("public", 262144, ManagedServerApi::Halogen);
         for chunk in raw.as_bytes().chunks(7) {
             decoder.push(chunk).unwrap();
         }

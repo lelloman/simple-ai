@@ -170,7 +170,10 @@ impl GatewayClient {
         let heartbeats = async {
             let mut heartbeat = interval(Duration::from_secs(self.config.heartbeat_interval_secs));
             loop {
-                heartbeat.tick().await;
+                tokio::select! {
+                    _ = heartbeat.tick() => {}
+                    _ = self.engine_registry.status_changed.notified() => {}
+                }
                 let status = self.status_collector.collect().await;
                 tx.send(RunnerMessage::Heartbeat(status)).await?;
             }
@@ -451,6 +454,7 @@ mod tests {
             min_residency_secs: 0,
             engine_resources: Default::default(),
             ocr: OcrConfig::default(),
+            reservations: None,
         }
     }
 

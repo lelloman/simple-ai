@@ -340,14 +340,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Build router
-    let app = Router::new()
-        .nest("/v1", api::router(state.clone()))
-        .route(
-            "/health",
-            simple_server::web::routing::get(api::health::health),
-        )
-        .layer(cors_policy())
-        .with_state(state);
+    let mut app = Router::new().nest("/v1", api::router(state.clone())).route(
+        "/health",
+        simple_server::web::routing::get(api::health::health),
+    );
+    // Outside /v1, so a draining runner can still release a reservation.
+    if config.reservations.is_some() {
+        app = app.merge(api::reservations::router());
+        tracing::info!("Resource reservations enabled");
+    }
+    let app = app.layer(cors_policy()).with_state(state);
 
     // Start server
     let addr = format!("{}:{}", config.api.host, config.api.port);

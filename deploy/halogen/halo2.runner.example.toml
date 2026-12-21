@@ -12,7 +12,7 @@ host = "0.0.0.0"
 port = 8080
 
 [engines.llama_cpp]
-# Halo chat inference is dedicated to class:big / code:smart via Halogen.
+# Halo chat inference is dedicated to code:smart (DeepSeek pair via Gufo).
 enabled = false
 server_binary = "podman"
 server_args = [
@@ -95,7 +95,7 @@ reconnect_delay_secs = 5
 heartbeat_interval_secs = 30
 
 [aliases.mappings]
-"code:smart" = "qwen3.8-flash-next-uncensored-iq4xs"
+"code:smart" = "deepseek-v4.1-flash-ud-q2-k-xl"
 
 [engines.extraction]
 enabled = true
@@ -124,21 +124,47 @@ startup_timeout_secs = 600
 request_timeout_secs = 180
 shutdown_timeout_secs = 60
 
-# Dedicated checkpoint; other engines remain available under the same GPU lease.
+# code:smart: DeepSeek V4.1 Flash split by Gufo across halo2 (rank 0, here)
+# and halo1 (rank 1) over USB4 RDMA; see deploy/deepseek-pair/README.md.
+# Starting it reserves halo1's GPU through halo1's runner.
+# Rollback to Flash-Next: restore the commented Halogen block below and point
+# code:smart at qwen3.8-flash-next-uncensored-iq4xs again.
 [engines.halogen]
-model_path = "/home/lelloman/halogen-benchmark/models/Qwen3.8-Flash-Next-Uncensored.IQ4_XS.gguf"
+api = "gufo"
+display_name = "DeepSeek V4.1 Flash (Gufo, halo1+halo2)"
+model_path = "/home/lelloman/gufo-models/deepseek41-q2/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"
 enabled = true
-base_url = "http://127.0.0.1:8731"
-service = "simple-ai-halogen.service"
-model_id = "qwen3.8-flash-next-uncensored-iq4xs"
-served_model = "halogen-qwen3.8-flash-next"
+base_url = "http://127.0.0.1:8732"
+service = "simple-ai-deepseek.service"
+model_id = "deepseek-v4.1-flash-ud-q2-k-xl"
+served_model = "DeepSeek V4.1 Flash"
 context_length = 262144
-quantization = "IQ4_XS"
+quantization = "UD-Q2_K_XL"
 images = true
-batch_size = 4
-startup_timeout_secs = 180
-shutdown_timeout_secs = 90
+batch_size = 2
+# Waking halo1, waiting for its in-flight work, pairing and loading 93 GiB a side.
+startup_timeout_secs = 1000
+shutdown_timeout_secs = 240
 
-[model_routes."qwen3.8-flash-next-uncensored-iq4xs"]
+[model_routes."deepseek-v4.1-flash-ud-q2-k-xl"]
 engine = "halogen"
-engine_model = "qwen3.8-flash-next-uncensored-iq4xs"
+engine_model = "deepseek-v4.1-flash-ud-q2-k-xl"
+
+# Flash-Next on Halogen, code:smart until 2026-12-21:
+# [engines.halogen]
+# model_path = "/home/lelloman/halogen-benchmark/models/Qwen3.8-Flash-Next-Uncensored.IQ4_XS.gguf"
+# enabled = true
+# base_url = "http://127.0.0.1:8731"
+# service = "simple-ai-halogen.service"
+# model_id = "qwen3.8-flash-next-uncensored-iq4xs"
+# served_model = "halogen-qwen3.8-flash-next"
+# context_length = 262144
+# quantization = "IQ4_XS"
+# images = true
+# batch_size = 4
+# startup_timeout_secs = 600
+# shutdown_timeout_secs = 90
+#
+# [model_routes."qwen3.8-flash-next-uncensored-iq4xs"]
+# engine = "halogen"
+# engine_model = "qwen3.8-flash-next-uncensored-iq4xs"

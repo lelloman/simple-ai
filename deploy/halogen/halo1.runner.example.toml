@@ -165,3 +165,9 @@ shutdown_timeout_secs = 90
 engine = "llama_cpp"
 engine_model = "Qwen4-35B-A3B-Q4_K_M"
 aliases = ["qwen4-35b-a3b"]
+
+# halo2 reserves this GPU while halo1 runs rank 1 of the DeepSeek pair
+# (deploy/deepseek-pair). Put the shared token here or in
+# RUNNER__RESERVATIONS__TOKEN.
+[reservations]
+token = "REPLACE_WITH_RESERVATION_TOKEN"

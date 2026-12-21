@@ -267,6 +267,12 @@ deploy_host() {
         if rg -q '^\[engines.halogen\]' "$config_path"; then
             echo "[DRY-RUN] Would install the on-demand Halogen user service (weights/image must be staged)"
         fi
+        if rg -q 'simple-ai-deepseek.service' "$config_path"; then
+            echo "[DRY-RUN] Would install DeepSeek pair rank 0 (simple-ai-deepseek.service, started by the runner)"
+        fi
+        if rg -q '^\[reservations\]' "$config_path"; then
+            echo "[DRY-RUN] Would install and start DeepSeek pair rank 1 (simple-ai-deepseek-rank1.service)"
+        fi
         echo "[DRY-RUN] Would upload config from $config_path to $ssh_target:$deploy_dir/config.toml"
         echo "[DRY-RUN] Would install systemd service with deploy_dir=$deploy_dir"
         echo "[DRY-RUN] Would start and verify service"
@@ -349,6 +355,26 @@ deploy_host() {
         scp -q "$PROJECT_DIR/deploy/halogen/Containerfile" "$PROJECT_DIR/deploy/halogen/kv_admission.py" "$PROJECT_DIR/deploy/halogen/patch_api.py" "$PROJECT_DIR/deploy/halogen/test_kv_admission.py" "$PROJECT_DIR/deploy/halogen/check_api_integration.py" "$ssh_target:$deploy_dir/halogen-admission/"
         ssh "$ssh_target" "cd '$deploy_dir/halogen-admission' && python3 -m unittest -v test_kv_admission && podman build --pull=never -t localhost/simple-ai-halogen:kv-admission-v1 ."
         scp -q "$PROJECT_DIR/deploy/halogen/simple-ai-halogen.service" "$ssh_target:~/.config/systemd/user/simple-ai-halogen.service"
+    fi
+
+    # DeepSeek V4.1 Flash pair (deploy/deepseek-pair): rank 0 where the runner
+    # serves it, rank 1 where the runner accepts GPU reservations. Hosts must be
+    # prepared once with setup-host.sh and build-usb4-provider.sh.
+    if rg -q 'simple-ai-deepseek.service|^\[reservations\]' "$config_path"; then
+        local pair="$PROJECT_DIR/deploy/deepseek-pair"
+        ssh "$ssh_target" "mkdir -p ~/.config/systemd/user '$deploy_dir/deepseek-pair'"
+        # Rename into place: bash reads a running script as it goes, so
+        # overwriting gufo-rank.sh in place breaks a pair that is running.
+        ssh "$ssh_target" "mkdir -p '$deploy_dir/deepseek-pair/.incoming'"
+        scp -q "$pair/gufo-rank.sh" "$pair/pair-reserve.sh" "$pair/build-usb4-provider.sh" "$ssh_target:$deploy_dir/deepseek-pair/.incoming/"
+        ssh "$ssh_target" "cd '$deploy_dir/deepseek-pair' && for f in .incoming/*.sh; do chmod +x \"\$f\" && mv -f \"\$f\" .; done"
+        if rg -q 'simple-ai-deepseek.service' "$config_path"; then
+            scp -q "$pair/simple-ai-deepseek.service" "$ssh_target:~/.config/systemd/user/"
+        fi
+        if rg -q '^\[reservations\]' "$config_path"; then
+            scp -q "$pair/simple-ai-deepseek-rank1.service" "$ssh_target:~/.config/systemd/user/"
+            ssh "$ssh_target" "systemctl --user daemon-reload && systemctl --user enable simple-ai-deepseek-rank1 && systemctl --user restart simple-ai-deepseek-rank1"
+        fi
     fi
 
     echo "  Uploading config..."
