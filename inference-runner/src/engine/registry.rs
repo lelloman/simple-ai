@@ -23,6 +23,51 @@ pub struct EngineRegistry {
     co_resident_models: RwLock<HashMap<String, String>>,
     resource_gates: RwLock<HashMap<String, Arc<ResourceGate>>>,
     min_residency: StdRwLock<Duration>,
+    reservations: std::sync::Mutex<HashMap<String, Reservation>>,
+    /// Woken when what the runner advertises changes outside a request, so
+    /// the gateway hears about it before the next heartbeat.
+    pub status_changed: tokio::sync::Notify,
+    /// Per engine type: when its last lease was taken or ended.
+    last_used: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// Per engine type: unload after this long without a lease.
+    idle_unload: StdRwLock<HashMap<String, Duration>>,
+}
+
+/// Marks its engine as used when the lease starts and again when it ends.
+struct UseMark {
+    last_used: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    engine: String,
+}
+
+impl UseMark {
+    fn new(last_used: &Arc<std::sync::Mutex<HashMap<String, Instant>>>, engine: &str) -> Self {
+        last_used
+            .lock()
+            .unwrap()
+            .insert(engine.to_owned(), Instant::now());
+        Self {
+            last_used: last_used.clone(),
+            engine: engine.to_owned(),
+        }
+    }
+}
+
+impl Drop for UseMark {
+    fn drop(&mut self) {
+        self.last_used
+            .lock()
+            .unwrap()
+            .insert(std::mem::take(&mut self.engine), Instant::now());
+    }
+}
+
+/// A peer's hold on a whole resource group. The group's engines are stopped
+/// and requests for them fail at once until it is released or expires.
+struct Reservation {
+    holder: String,
+    expires: Instant,
+    /// None while the reservation waits for in-flight work to finish.
+    guard: Option<OwnedRwLockWriteGuard<()>>,
 }
 
 struct ResourceGate {
@@ -216,6 +261,10 @@ impl ResourceGate {
 pub struct ModelLease {
     pub engine: Arc<dyn InferenceEngine>,
     pub engine_model: String,
+    // Before the resource guard: fields drop in order, so the lease's end is
+    // recorded before the gate frees and the idle unloader never sees an old
+    // timestamp on a free gate.
+    _use: UseMark,
     _resource_guard: Option<OwnedRwLockReadGuard<()>>,
     _batch: Option<BatchPermit>,
 }
@@ -231,6 +280,10 @@ impl EngineRegistry {
             co_resident_models: RwLock::new(HashMap::new()),
             resource_gates: RwLock::new(HashMap::new()),
             min_residency: StdRwLock::new(Duration::ZERO),
+            reservations: Default::default(),
+            status_changed: tokio::sync::Notify::new(),
+            last_used: Default::default(),
+            idle_unload: Default::default(),
         }
     }
 
@@ -401,6 +454,12 @@ impl EngineRegistry {
             .await
             .get(&target_type)
             .cloned();
+        if let Some(holder) = group.as_deref().and_then(|g| self.reservation_holder(g)) {
+            return Err(crate::error::Error::EngineNotAvailable(format!(
+                "{model_id}: this machine's {} is reserved by {holder}",
+                group.as_deref().unwrap_or_default()
+            )));
+        }
         let gate = if let Some(group) = &group {
             self.resource_gates.read().await.get(group).cloned()
         } else {
@@ -577,12 +636,291 @@ impl EngineRegistry {
         })
         .await
         .map_err(|e| crate::error::Error::Internal(e.to_string()))??;
+        let use_mark = UseMark::new(&self.last_used, target.engine_type());
         Ok(ModelLease {
             engine: target,
             engine_model,
+            _use: use_mark,
             _resource_guard: resource_guard,
             _batch: batch,
         })
+    }
+
+    /// Unload `engine` once it has gone `after` without a lease. It must have
+    /// a resource group: the unload takes the group's gate, so it never cuts
+    /// in-flight or queued work short.
+    pub fn set_idle_unload(&self, engine: &str, after: Duration) {
+        self.idle_unload
+            .write()
+            .unwrap()
+            .insert(engine.to_owned(), after);
+    }
+
+    /// Checks every `every` for engines idle past their `set_idle_unload`.
+    pub fn spawn_idle_unloader(self: &Arc<Self>, every: Duration) {
+        let this = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(this) = this.upgrade() else { return };
+                this.unload_idle_engines().await;
+            }
+        });
+    }
+
+    /// One pass of the idle unloader; returns the engines it stopped.
+    pub async fn unload_idle_engines(&self) -> Vec<String> {
+        let limits = self.idle_unload.read().unwrap().clone();
+        let mut stopped = vec![];
+        for (engine_type, after) in limits {
+            let idle_since = |this: &Self| {
+                *this
+                    .last_used
+                    .lock()
+                    .unwrap()
+                    // A model found loaded at startup counts from first sight.
+                    .entry(engine_type.clone())
+                    .or_insert_with(Instant::now)
+            };
+            if idle_since(self).elapsed() < after {
+                continue;
+            }
+            let Some(engine) = self.get(&engine_type).await else {
+                continue;
+            };
+            let Some(group) = self
+                .engine_resources
+                .read()
+                .await
+                .get(&engine_type)
+                .cloned()
+            else {
+                tracing::warn!(engine = %engine_type, "Idle unload needs a resource group; skipped");
+                continue;
+            };
+            if self.reservation_holder(&group).is_some() {
+                continue; // A reservation has already stopped it.
+            }
+            let Some(gate) = self.resource_gates.read().await.get(&group).cloned() else {
+                continue;
+            };
+            if !gate.batches.lock().unwrap().waiting.is_empty() {
+                continue; // Someone is queued for this group.
+            }
+            // Held leases keep the read side; never wait for them.
+            let Ok(guard) = gate.lock.clone().try_write_owned() else {
+                continue;
+            };
+            if idle_since(self).elapsed() < after {
+                continue;
+            }
+            match engine.health_check().await {
+                Ok(health) if health.models_loaded.is_empty() => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(engine = %engine_type, %error, "Idle unload: health check failed; stopping anyway");
+                }
+            }
+            tracing::info!(engine = %engine_type, idle_secs = after.as_secs(), "Unloading idle engine");
+            // Another engine of the group may own it (co-resident models).
+            let prefix = format!("{engine_type}\0");
+            let owned = gate
+                .owner
+                .read()
+                .expect("resource owner lock poisoned")
+                .as_deref()
+                .is_none_or(|owner| owner.starts_with(&prefix));
+            if owned {
+                gate.clear_owner();
+            }
+            if let Err(error) = engine.quiesce().await {
+                tracing::error!(engine = %engine_type, %error, "Idle unload failed");
+                continue;
+            }
+            drop(guard);
+            self.last_used.lock().unwrap().remove(&engine_type);
+            self.status_changed.notify_one();
+            stopped.push(engine_type);
+        }
+        stopped
+    }
+
+    /// Holder of a live reservation of `group`, granted or still waiting.
+    pub fn reservation_holder(&self, group: &str) -> Option<String> {
+        let reservations = self.reservations.lock().unwrap();
+        reservations
+            .get(group)
+            .filter(|r| r.expires > Instant::now())
+            .map(|r| r.holder.clone())
+    }
+
+    /// Groups with a live reservation, granted or still waiting.
+    pub fn reserved_groups(&self) -> std::collections::HashSet<String> {
+        let now = Instant::now();
+        let reservations = self.reservations.lock().unwrap();
+        reservations
+            .iter()
+            .filter(|(_, r)| r.expires > now)
+            .map(|(group, _)| group.clone())
+            .collect()
+    }
+
+    /// Reserve `group` for `holder` until `ttl` from now. New requests for the
+    /// group's engines fail at once; the call returns once in-flight ones have
+    /// finished and the engines are stopped. Calling again as the same holder
+    /// renews it. It ends on release or when not renewed in time.
+    pub async fn reserve_resource(
+        self: &Arc<Self>,
+        group: &str,
+        holder: &str,
+        ttl: Duration,
+    ) -> crate::error::Result<()> {
+        use crate::error::Error;
+        let gate = self
+            .resource_gates
+            .read()
+            .await
+            .get(group)
+            .cloned()
+            .ok_or_else(|| Error::InvalidRequest(format!("unknown resource group '{group}'")))?;
+        {
+            let mut reservations = self.reservations.lock().unwrap();
+            let now = Instant::now();
+            match reservations.get_mut(group) {
+                Some(r) if r.holder == holder && r.expires > now => {
+                    r.expires = now + ttl;
+                    return if r.guard.is_some() {
+                        Ok(())
+                    } else {
+                        Err(Error::EngineNotAvailable(format!(
+                            "{group} reservation is waiting for in-flight work"
+                        )))
+                    };
+                }
+                Some(r) if r.expires > now => {
+                    return Err(Error::EngineNotAvailable(format!(
+                        "{group} is reserved by {}",
+                        r.holder
+                    )));
+                }
+                _ => {
+                    reservations.insert(
+                        group.to_owned(),
+                        Reservation {
+                            holder: holder.to_owned(),
+                            expires: now + ttl,
+                            guard: None,
+                        },
+                    );
+                }
+            }
+        }
+        tracing::info!(%group, %holder, ttl_secs = ttl.as_secs(), "Resource reservation requested");
+        self.status_changed.notify_one();
+        self.spawn_reservation_expiry(group, holder);
+
+        // Detached, so an abandoned HTTP call can't leave engines half stopped.
+        let this = self.clone();
+        let (group, holder) = (group.to_owned(), holder.to_owned());
+        tokio::spawn(async move {
+            let guard = gate.lock.clone().write_owned().await;
+            let still_wanted = |this: &Self| {
+                this.reservations
+                    .lock()
+                    .unwrap()
+                    .get(&group)
+                    .is_some_and(|r| r.holder == holder && r.guard.is_none())
+            };
+            if !still_wanted(&this) {
+                return Err(Error::EngineNotAvailable(format!(
+                    "{group} reservation ended before it was granted"
+                )));
+            }
+            gate.clear_owner();
+            let resources = this.engine_resources.read().await.clone();
+            for engine in this.all().await {
+                if resources.get(engine.engine_type()) != Some(&group) {
+                    continue;
+                }
+                tracing::info!(%group, %holder, engine = engine.engine_type(), "Reservation stopping engine");
+                if let Err(error) = engine.quiesce().await {
+                    tracing::error!(%group, %holder, engine = engine.engine_type(), %error, "Reservation could not stop engine");
+                    this.drop_reservation(&group, &holder);
+                    return Err(error);
+                }
+            }
+            gate.set_owner(format!("reserved\0{holder}"));
+            let mut reservations = this.reservations.lock().unwrap();
+            match reservations.get_mut(&group) {
+                Some(r) if r.holder == holder && r.guard.is_none() => {
+                    r.guard = Some(guard);
+                    tracing::info!(%group, %holder, "Resource reservation granted");
+                    Ok(())
+                }
+                _ => Err(Error::EngineNotAvailable(format!(
+                    "{group} reservation ended before it was granted"
+                ))),
+            }
+        })
+        .await
+        .map_err(|e| Error::Internal(e.to_string()))?
+    }
+
+    /// End `holder`'s reservation of `group`. Returns whether it held one.
+    pub fn release_resource(&self, group: &str, holder: &str) -> bool {
+        let released = self.drop_reservation(group, holder);
+        if released {
+            tracing::info!(%group, %holder, "Resource reservation released");
+        }
+        released
+    }
+
+    fn drop_reservation(&self, group: &str, holder: &str) -> bool {
+        let removed = {
+            let mut reservations = self.reservations.lock().unwrap();
+            match reservations.get(group) {
+                Some(r) if r.holder == holder => reservations.remove(group),
+                _ => None,
+            }
+        };
+        // Drop the guard outside the map lock: it wakes queued work.
+        let released = removed.is_some();
+        drop(removed);
+        if released {
+            self.status_changed.notify_one();
+        }
+        released
+    }
+
+    fn spawn_reservation_expiry(self: &Arc<Self>, group: &str, holder: &str) {
+        let this = Arc::downgrade(self);
+        let (group, holder) = (group.to_owned(), holder.to_owned());
+        tokio::spawn(async move {
+            loop {
+                let expires = {
+                    let Some(this) = this.upgrade() else { return };
+                    let reservations = this.reservations.lock().unwrap();
+                    match reservations.get(&group) {
+                        Some(r) if r.holder == holder => r.expires,
+                        _ => return,
+                    }
+                };
+                tokio::time::sleep_until(expires).await;
+                let Some(this) = this.upgrade() else { return };
+                let expired = this
+                    .reservations
+                    .lock()
+                    .unwrap()
+                    .get(&group)
+                    .is_some_and(|r| r.holder == holder && r.expires <= Instant::now());
+                if expired && this.drop_reservation(&group, &holder) {
+                    tracing::warn!(%group, %holder, "Resource reservation expired without renewal");
+                    return;
+                }
+            }
+        });
     }
 
     /// Get an engine by type (Phase 2 - for targeted engine operations).
@@ -721,6 +1059,112 @@ mod tests {
             ]))
             .await;
         (registry, events)
+    }
+
+    #[tokio::test]
+    async fn reservation_stops_the_group_and_refuses_requests_until_released() {
+        let (registry, events) = fake_registry().await;
+        drop(registry.acquire_model("code").await.unwrap());
+        registry
+            .reserve_resource("gpu", "peer", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(events.lock().unwrap().contains(&"unload code".to_string()));
+        assert_eq!(registry.reservation_holder("gpu").as_deref(), Some("peer"));
+        assert!(matches!(
+            registry.acquire_model("code").await,
+            Err(crate::error::Error::EngineNotAvailable(_))
+        ));
+        // Renewing as the holder succeeds; anyone else is refused.
+        registry
+            .reserve_resource("gpu", "peer", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(registry
+            .reserve_resource("gpu", "other", Duration::from_secs(60))
+            .await
+            .is_err());
+        assert!(!registry.release_resource("gpu", "other"));
+        assert!(registry.release_resource("gpu", "peer"));
+        assert!(registry.reserved_groups().is_empty());
+        drop(registry.acquire_model("code").await.unwrap());
+        assert_eq!(events.lock().unwrap().last().unwrap(), "load code");
+    }
+
+    #[tokio::test]
+    async fn reservation_waits_for_in_flight_work_and_expires_without_renewal() {
+        let (registry, events) = fake_registry().await;
+        let lease = registry.acquire_model("tag").await.unwrap();
+        let reserving = {
+            let registry = registry.clone();
+            tokio::spawn(async move {
+                registry
+                    .reserve_resource("gpu", "peer", Duration::from_millis(300))
+                    .await
+            })
+        };
+        // Pending: new work is refused at once, the in-flight lease is kept.
+        while registry.reservation_holder("gpu").is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(registry.acquire_model("code").await.is_err());
+        assert!(!events.lock().unwrap().contains(&"unload tag".to_string()));
+        drop(lease);
+        reserving.await.unwrap().unwrap();
+        assert!(events.lock().unwrap().contains(&"unload tag".to_string()));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(registry.reservation_holder("gpu").is_none());
+        drop(registry.acquire_model("code").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn idle_unload_waits_for_leases_and_the_idle_time() {
+        let (registry, events) = fake_registry().await;
+        registry.set_idle_unload("code", Duration::from_millis(200));
+        let unloaded = |events: &Arc<std::sync::Mutex<Vec<String>>>| {
+            events.lock().unwrap().contains(&"unload code".to_string())
+        };
+        // In use for longer than the limit: never unloaded under a lease.
+        let lease = registry.acquire_model("code").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(registry.unload_idle_engines().await.is_empty());
+        assert!(!unloaded(&events));
+        // The limit counts from the lease's end.
+        drop(lease);
+        assert!(registry.unload_idle_engines().await.is_empty());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(registry.unload_idle_engines().await, ["code"]);
+        assert!(unloaded(&events));
+        // Nothing loaded any more: nothing to do, and requests load it again.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(registry.unload_idle_engines().await.is_empty());
+        drop(registry.acquire_model("code").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn idle_unload_leaves_the_group_to_the_engine_that_took_it() {
+        let (registry, events) = fake_registry().await;
+        registry.set_idle_unload("code", Duration::from_millis(100));
+        drop(registry.acquire_model("code").await.unwrap());
+        // tag takes the shared GPU, which stops code.
+        drop(registry.acquire_model("tag").await.unwrap());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(registry.unload_idle_engines().await.is_empty());
+        assert!(!events.lock().unwrap().contains(&"unload tag".to_string()));
+        let gate = registry.resource_gates.read().await["gpu"].clone();
+        let owner = gate.owner.read().unwrap().clone();
+        assert!(owner.is_some_and(|owner| owner.starts_with("tag\0")));
+    }
+
+    #[tokio::test]
+    async fn reserving_an_unknown_group_is_an_error() {
+        let (registry, _) = fake_registry().await;
+        assert!(matches!(
+            registry
+                .reserve_resource("npu", "peer", Duration::from_secs(60))
+                .await,
+            Err(crate::error::Error::InvalidRequest(_))
+        ));
     }
 
     async fn wait_for_queue(registry: &EngineRegistry, count: usize) {

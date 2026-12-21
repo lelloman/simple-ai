@@ -42,6 +42,12 @@ pub struct Config {
     /// Engine type to exclusive resource group (for example `cuda:0`).
     #[serde(default)]
     pub engine_resources: HashMap<String, String>,
+    /// Engine type to seconds without a request before its models unload.
+    /// Each engine needs an `engine_resources` entry: the unload takes the
+    /// group's gate, so it never cuts in-flight or queued work short.
+    /// Unlisted engines stay loaded until something else stops them.
+    #[serde(default)]
+    pub engine_idle_unload_secs: HashMap<String, u64>,
     /// One exact local model per engine allowed to share a device residency cohort.
     /// Unlisted engines/models retain exclusive swap semantics.
     #[serde(default)]
@@ -60,6 +66,18 @@ pub struct Config {
     /// Optional OCR provider configuration.
     #[serde(default)]
     pub ocr: OcrConfig,
+    /// Lets a trusted peer reserve a resource group (for example the GPU for
+    /// one rank of a model split across two machines). Off unless configured.
+    #[serde(default)]
+    pub reservations: Option<ReservationsConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReservationsConfig {
+    /// Bearer token the reserving peer sends. Prefer
+    /// RUNNER__RESERVATIONS__TOKEN over writing it in the file.
+    pub token: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -107,7 +125,7 @@ pub struct GatewayConfig {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[allow(dead_code)]
 pub struct EnginesConfig {
-    /// Dedicated, on-demand Halogen service for one configured checkpoint.
+    /// Dedicated, on-demand Halogen or Gufo service for one configured checkpoint.
     pub halogen: Option<HalogenEngineConfig>,
     pub ollama: Option<OllamaEngineConfig>,
     /// llama.cpp engine configuration (Phase 3)
@@ -141,6 +159,12 @@ pub struct EnginesConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HalogenEngineConfig {
+    /// Which server the unit runs; it decides how reasoning controls are sent.
+    #[serde(default)]
+    pub api: ManagedServerApi,
+    /// Model name reported to the gateway. Defaults to the Flash-Next name.
+    #[serde(default)]
+    pub display_name: Option<String>,
     /// Host-visible path to the exact served weights, for revision reporting.
     #[serde(default)]
     pub model_path: Option<String>,
@@ -163,6 +187,41 @@ pub struct HalogenEngineConfig {
     pub startup_timeout_secs: u64,
     #[serde(default = "default_vllm_shutdown_timeout_secs")]
     pub shutdown_timeout_secs: u64,
+    /// More checkpoints served the same way, one at a time: each has its own
+    /// unit, and loading one stops the others. Everything not listed here
+    /// (URL, served name, context, timeouts) is shared with the main model.
+    #[serde(default)]
+    pub variants: Vec<HalogenVariant>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HalogenVariant {
+    pub model_id: String,
+    pub service: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub model_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedServerApi {
+    /// Halogen: efforts none/low/medium/xhigh and `max_thinking_tokens`.
+    #[default]
+    Halogen,
+    /// Gufo: every effort level and `reasoning_budget_tokens`.
+    Gufo,
+}
+
+impl ManagedServerApi {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Halogen => "halogen",
+            Self::Gufo => "gufo",
+        }
+    }
 }
 
 fn default_halogen_slots() -> u32 {
@@ -1011,6 +1070,56 @@ mod tests {
             "text_embeddings"
         );
         assert_eq!(TextEmbeddingEngineConfig::default().device, "cuda");
+    }
+
+    #[test]
+    fn halo_examples_split_deepseek_across_both_machines() {
+        let load = |text: &str| -> Config {
+            ConfigLoader::builder()
+                .add_source(File::from_str(text, FileFormat::Toml))
+                .build()
+                .unwrap()
+                .try_deserialize()
+                .unwrap()
+        };
+        let halo2 = load(include_str!(
+            "../../deploy/halogen/halo2.runner.example.toml"
+        ));
+        let pair = halo2.engines.halogen.as_ref().unwrap();
+        assert_eq!(pair.api, ManagedServerApi::Gufo);
+        assert_eq!(pair.service, "simple-ai-deepseek@deepseek41-q2.service");
+        for engine in ["halogen", "llama_cpp", "decisions"] {
+            assert_eq!(halo2.engine_idle_unload_secs[engine], 1800);
+            assert!(halo2.engine_resources.contains_key(engine));
+        }
+        assert_eq!(
+            halo2.aliases.mappings["code:smart"],
+            halo2.model_routes[&pair.model_id].engine_model
+        );
+        // The uncensored variant is routed by its own ID and no alias leads to it.
+        let [uncensored] = pair.variants.as_slice() else {
+            panic!("expected one variant");
+        };
+        assert_eq!(
+            uncensored.service,
+            "simple-ai-deepseek@deepseek41-q2-uncensored.service"
+        );
+        assert_eq!(
+            halo2.model_routes[&uncensored.model_id].engine_model,
+            uncensored.model_id
+        );
+        assert!(halo2
+            .aliases
+            .mappings
+            .values()
+            .all(|target| !target.eq_ignore_ascii_case(&uncensored.model_id)));
+        assert!(halo2.reservations.is_none());
+        let halo1 = load(include_str!(
+            "../../deploy/halogen/halo1.runner.example.toml"
+        ));
+        assert!(halo1.reservations.is_some());
+        assert_eq!(halo1.engine_resources["llama_cpp"], "gpu:0");
+        assert_eq!(halo1.engine_idle_unload_secs["llama_cpp"], 1800);
     }
 
     #[test]

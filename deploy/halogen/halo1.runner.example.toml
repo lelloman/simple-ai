@@ -138,6 +138,14 @@ halogen = "gpu:0"
 decisions = "gpu:0"
 llama_cpp = "gpu:0"
 
+# A loaded model holds the whole GPU (and Dinonoma keeps CI off this halo),
+# so unload after 30 minutes without a request. The unload never cuts a
+# request short: it waits until nothing is in flight or queued.
+[engine_idle_unload_secs]
+llama_cpp = 1800
+decisions = 1800
+halogen = 1800
+
 [engines.decisions]
 enabled = false  # halo1 serves only class:fast (2026-12-10)
 compose_command = ["podman", "compose"]
@@ -165,3 +173,9 @@ shutdown_timeout_secs = 90
 engine = "llama_cpp"
 engine_model = "Qwen4-35B-A3B-Q4_K_M"
 aliases = ["qwen4-35b-a3b"]
+
+# halo2 reserves this GPU while halo1 runs rank 1 of the DeepSeek pair
+# (deploy/deepseek-pair). Put the shared token here or in
+# RUNNER__RESERVATIONS__TOKEN.
+[reservations]
+token = "REPLACE_WITH_RESERVATION_TOKEN"

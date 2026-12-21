@@ -9,6 +9,7 @@ pub mod extractions;
 pub mod health;
 pub mod models;
 pub mod ocr;
+pub mod reservations;
 pub mod speech;
 pub mod summaries;
 pub mod translations;

@@ -78,8 +78,26 @@ impl StatusCollector {
     /// Collect status from all registered engines.
     async fn collect_engine_status(&self) -> Vec<EngineStatus> {
         let mut statuses = Vec::new();
+        let reserved = self.engine_registry.reserved_groups();
 
         for engine in self.engine_registry.all().await {
+            let group = self.config.engine_resources.get(engine.engine_type());
+            if let Some(group) = group.filter(|g| reserved.contains(*g)) {
+                // A peer holds this machine's resource: offer nothing on it,
+                // so the gateway routes elsewhere instead of getting a 503.
+                statuses.push(EngineStatus {
+                    engine_type: engine.engine_type().to_string(),
+                    resource_group: Some(group.clone()),
+                    is_healthy: true,
+                    version: None,
+                    loaded_models: vec![],
+                    available_models: vec![],
+                    error: None,
+                    batch_size: engine.batch_size(),
+                    prompt_cache: None,
+                });
+                continue;
+            }
             let status = match engine.health_check().await {
                 Ok(health) => {
                     // Get all available models from this engine
@@ -449,7 +467,9 @@ mod tests {
             device_vram_mib: Default::default(),
             min_residency_secs: 0,
             engine_resources: Default::default(),
+            engine_idle_unload_secs: Default::default(),
             ocr: OcrConfig::default(),
+            reservations: None,
         }
     }
 
@@ -486,6 +506,42 @@ mod tests {
         assert!(status.engines[0].loaded_models.is_empty());
         assert_eq!(status.engines[0].batch_size, 1);
         assert!(!status.model_aliases.contains_key("class:summarize"));
+    }
+
+    #[tokio::test]
+    async fn reserved_resource_group_advertises_no_models() {
+        let mut config = test_config();
+        config
+            .engine_resources
+            .insert("summaries".into(), "gpu:0".into());
+        let registry = Arc::new(EngineRegistry::new());
+        registry
+            .register(Arc::new(
+                crate::engine::SummaryEngine::new(crate::config::SummaryEngineConfig {
+                    command: vec!["python3".into()],
+                    model_path: "fixture".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ))
+            .await;
+        registry
+            .set_engine_resources(config.engine_resources.clone())
+            .await;
+        let collector = StatusCollector::new(config, registry.clone(), false);
+        assert!(!collector.collect().await.engines[0]
+            .available_models
+            .is_empty());
+        registry
+            .reserve_resource("gpu:0", "peer", std::time::Duration::from_secs(60))
+            .await
+            .unwrap();
+        let engine = &collector.collect().await.engines[0];
+        assert!(engine.available_models.is_empty() && engine.is_healthy);
+        registry.release_resource("gpu:0", "peer");
+        assert!(!collector.collect().await.engines[0]
+            .available_models
+            .is_empty());
     }
 
     #[tokio::test]

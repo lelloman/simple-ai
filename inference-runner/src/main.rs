@@ -292,6 +292,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Idle unload goes through the resource gate, so it needs the engine's group.
+    for (engine, secs) in &config.engine_idle_unload_secs {
+        if !config.engine_resources.contains_key(engine) {
+            return Err(format!(
+                "engine_idle_unload_secs.{engine} needs an engine_resources entry for {engine}"
+            )
+            .into());
+        }
+        registry.set_idle_unload(engine, std::time::Duration::from_secs(*secs));
+        tracing::info!("{engine} unloads after {secs} s without a request");
+    }
+    if !config.engine_idle_unload_secs.is_empty() {
+        registry.spawn_idle_unloader(std::time::Duration::from_secs(30));
+    }
+
     // Create shared state
     let state = Arc::new(AppState::new(
         config.clone(),
@@ -340,14 +355,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Build router
-    let app = Router::new()
-        .nest("/v1", api::router(state.clone()))
-        .route(
-            "/health",
-            simple_server::web::routing::get(api::health::health),
-        )
-        .layer(cors_policy())
-        .with_state(state);
+    let mut app = Router::new().nest("/v1", api::router(state.clone())).route(
+        "/health",
+        simple_server::web::routing::get(api::health::health),
+    );
+    // Outside /v1, so a draining runner can still release a reservation.
+    if config.reservations.is_some() {
+        app = app.merge(api::reservations::router());
+        tracing::info!("Resource reservations enabled");
+    }
+    let app = app.layer(cors_policy()).with_state(state);
 
     // Start server
     let addr = format!("{}:{}", config.api.host, config.api.port);

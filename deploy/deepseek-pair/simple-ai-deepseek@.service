@@ -1,0 +1,21 @@
+# halo2: rank 0 of the DeepSeek V4.1 Flash pair, on 127.0.0.1:8732. The
+# instance is the model folder under ~/gufo-models: deepseek41-q2 serves
+# code:smart, deepseek41-q2-uncensored only its own model ID. The runner starts
+# and stops them on demand, one at a time; never enable them.
+# Starting one wakes halo1 and reserves its GPU as deepseek-pair:<folder>, so
+# its runner stops its own models and rank 1 knows which folder to load.
+[Unit]
+Description=DeepSeek V4.1 Flash pair, rank 0, %i (Gufo, halo2)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PAIR_HOLDER=deepseek-pair:%i
+ExecStartPre=%h/deepseek-pair/pair-reserve.sh acquire
+ExecStart=%h/deepseek-pair/gufo-rank.sh 0 %i
+ExecStopPost=%h/deepseek-pair/pair-reserve.sh release
+TimeoutStartSec=1000
+TimeoutStopSec=180
+Restart=no
+# gufo-rank.sh exits 143 after stopping its container on SIGTERM.
+SuccessExitStatus=143
