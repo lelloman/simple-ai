@@ -1,7 +1,7 @@
 # JEV on Strix Halo, using the measured gfx1151 runtime.
 name: jev-halo
 x-runtime: &runtime
-  image: docker.io/rocm/vllm@sha256:394194d36edcf9b36bcb563e143b21b80e64e7d04f33a447b448c0c0c00c04a8
+  image: docker.io/rocm/vllm@sha256:380efeed0d5fa65fc044253adc1ce53a04907d1202b30fb36e175370ee39a003
   security_opt: ["label=disable"]
   environment:
     HF_HOME: /models/hf
