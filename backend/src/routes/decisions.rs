@@ -13,7 +13,9 @@ use simple_server::web::{
 };
 
 use super::auth_helpers::authenticate_inference_request;
-use crate::gateway::{can_request_model, ModelClass, ModelRequest, SchedulerError};
+use crate::gateway::{
+    can_request_model, model_serves_class, ModelClass, ModelRequest, SchedulerError,
+};
 use crate::models::request::{Request, Response};
 use crate::{AppState, RequestEvent};
 
@@ -31,7 +33,13 @@ async fn create_decisions(
         authenticate_inference_request(&state, &headers, connect_info.as_ref().ok().map(|c| c.0))
             .await?;
     let model_request = ModelRequest::parse(&request.model);
-    if model_request.effective_class(&state.config.models) != Some(ModelClass::SemanticDecisions) {
+    let serves_decisions = match &model_request {
+        ModelRequest::Class(class) => *class == ModelClass::SemanticDecisions,
+        ModelRequest::Specific(id) => {
+            model_serves_class(id, ModelClass::SemanticDecisions, &state.config.models)
+        }
+    };
+    if !serves_decisions {
         return Err((
             StatusCode::BAD_REQUEST,
             "decisions require class:semantic_decisions or a specific decision model".into(),
@@ -102,9 +110,8 @@ async fn create_decisions(
         response_log.tokens_completion = response.usage.completion_tokens.try_into().ok();
         response_log.runner_id = runner_id.clone();
         response_log.wol_sent = wol_sent;
-        response_log.model_class = model_request
-            .effective_class(&state.config.models)
-            .map(|class| class.as_str().to_string());
+        // Not the model's own class: a chat model can serve decisions too.
+        response_log.model_class = Some(ModelClass::SemanticDecisions.as_str().to_string());
         let _ = state.audit_logger.log_response(&response_log);
         let _ = state.request_events.send(RequestEvent {
             id: req_log.id,

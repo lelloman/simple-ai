@@ -327,7 +327,7 @@ fn compute_protected_classes(
     ] {
         let has_class = models
             .iter()
-            .any(|model| super::classify_model(model, models_config) == Some(class));
+            .any(|model| super::model_serves_class(model, class, models_config));
         if !has_class {
             continue;
         }
@@ -338,7 +338,7 @@ fn compute_protected_classes(
                 other_id != runner_id
                     && other_models
                         .iter()
-                        .any(|model| super::classify_model(model, models_config) == Some(class))
+                        .any(|model| super::model_serves_class(model, class, models_config))
             });
         if !available_elsewhere {
             protected.push(class.as_str().to_string());

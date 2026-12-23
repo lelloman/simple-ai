@@ -15,7 +15,9 @@ use tokio::time::timeout;
 use crate::audit::{AuditLogger, RunnerRecord};
 use crate::config::ModelsConfig;
 use crate::config::{GatewayConfig, RoutingConfig, WolConfig};
-use crate::gateway::{classify_model, ModelClass, ModelRequest, RunnerEvent, RunnerRegistry};
+use crate::gateway::{
+    classify_model, model_serves_class, ModelClass, ModelRequest, RunnerEvent, RunnerRegistry,
+};
 use crate::runner_state::RunnerState;
 
 /// Request-owned activity lease. Cancellation drops it and stops renewal.
@@ -466,7 +468,7 @@ impl WakeService {
                 runner
                     .available_models
                     .iter()
-                    .any(|m| classify_model(m, &self.models_config) == Some(*class))
+                    .any(|m| model_serves_class(m, *class, &self.models_config))
             }
         }
     }
@@ -583,12 +585,28 @@ impl WakeService {
         Duration::from_secs(self.gateway_config.wake_timeout_secs)
     }
 
+    /// Model that serves a decision request: the named one, or the first
+    /// configured for the class.
+    pub(crate) fn decision_model<'a>(&'a self, request: &'a ModelRequest) -> Option<&'a str> {
+        match request {
+            ModelRequest::Specific(id) => Some(id),
+            ModelRequest::Class(_) => self
+                .models_config
+                .semantic_decisions
+                .first()
+                .map(String::as_str),
+        }
+    }
+
     /// One runner per configured machine type, including connected runners.
     /// Reuse a loaded/connected Halo before considering another powered-off one.
     pub(crate) async fn decision_race_targets(
         &self,
         request: &ModelRequest,
     ) -> Result<Vec<RunnerRecord>, WakeError> {
+        let Some(model) = self.decision_model(request) else {
+            return Ok(Vec::new());
+        };
         let live = self.registry.all().await;
         let states = self.registry.states().await;
         let mut records = self
@@ -603,10 +621,8 @@ impl WakeService {
         });
         records.sort_by_key(|record| {
             let rank = match live.iter().find(|l| l.id == record.id) {
-                Some(r) if r.has_model_or_alias(simple_ai_common::DECISION_MODEL) => 0,
-                Some(r) if !r.has_resource_conflict_for_model(simple_ai_common::DECISION_MODEL) => {
-                    1
-                }
+                Some(r) if r.has_model_or_alias(model) => 0,
+                Some(r) if !r.has_resource_conflict_for_model(model) => 1,
                 Some(_) => 2,
                 None => 3,
             };

@@ -1911,7 +1911,7 @@ impl AuditLogger {
             .filter(|r| {
                 r.available_models
                     .iter()
-                    .any(|m| crate::gateway::classify_model(m, models_config) == Some(class))
+                    .any(|m| crate::gateway::model_serves_class(m, class, models_config))
             })
             .collect())
     }

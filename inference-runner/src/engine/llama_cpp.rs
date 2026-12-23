@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 // Constants for polling intervals
 const HEALTH_CHECK_INTERVAL_MS: u64 = 200;
 const SERVER_STARTING_POLL_MS: u64 = 100;
+const DECISION_TIMEOUT_SECS: u64 = 180;
 
 use async_trait::async_trait;
 use futures_util::stream;
@@ -21,14 +22,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use simple_ai_common::{
     format_sse_metrics, ChatCompletionRequest, ChatCompletionResponse, ChatContent, ChatMessage,
+    DecisionQuestion, DecisionRequest, DecisionResponse, DecisionTiming, DecisionUsage,
     InferenceMetrics, ReasoningCapabilities, ReasoningEffort, ToolCall, ToolFunction,
+    DECISION_MAX_TOKENS,
 };
 use simple_server::web::body::Bytes;
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 
-use super::{ChatCompletionStream, EngineHealth, InferenceEngine, ModelInfo};
+use super::{llama_decisions, ChatCompletionStream, EngineHealth, InferenceEngine, ModelInfo};
 use crate::config::{LlamaCppEngineConfig, LlamaCppModelConfig};
 use crate::error::{Error, Result};
 
@@ -472,6 +475,100 @@ impl LlamaCppEngine {
             enable_thinking: !matches!(effort, ReasoningEffort::None),
             reasoning_effort: (!matches!(effort, ReasoningEffort::None)).then_some(effort),
         })
+    }
+
+    /// POST JSON to a model's llama-server and decode the reply.
+    async fn post_server<T: serde::de::DeserializeOwned>(
+        &self,
+        instance: &Arc<ServerInstance>,
+        path: &str,
+        body: &Value,
+    ) -> Result<T> {
+        let response = self
+            .http_client
+            .post(format!("http://127.0.0.1:{}{path}", instance.port))
+            .json(body)
+            .timeout(Duration::from_secs(DECISION_TIMEOUT_SECS))
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                if error.is_connect() {
+                    tracing::warn!(
+                        "Connection failed to llama-server for {}, marking unhealthy",
+                        instance.model_id
+                    );
+                    instance.set_state(ServerState::Unhealthy).await;
+                }
+                return Err(Error::Communication(error.to_string()));
+            }
+        };
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(Error::InferenceFailed(format!("{status}: {body}")));
+        }
+        response
+            .json()
+            .await
+            .map_err(|e| Error::InferenceFailed(e.to_string()))
+    }
+
+    /// Token IDs of the prompt for one decision, ending where the option goes.
+    async fn decision_prompt(
+        &self,
+        instance: &Arc<ServerInstance>,
+        state: &Value,
+        question: &DecisionQuestion,
+    ) -> Result<Vec<u32>> {
+        #[derive(Deserialize)]
+        struct Rendered {
+            prompt: String,
+        }
+        #[derive(Deserialize)]
+        struct Tokens {
+            tokens: Vec<u32>,
+        }
+        let user = llama_decisions::user_message(state, question).map_err(Error::InvalidRequest)?;
+        let rendered: Rendered = self
+            .post_server(
+                instance,
+                "/apply-template",
+                &serde_json::json!({
+                    "messages": [
+                        {"role": "system", "content": llama_decisions::SYSTEM},
+                        {"role": "user", "content": user},
+                    ],
+                    "add_generation_prompt": true,
+                    "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "off"},
+                }),
+            )
+            .await?;
+        let mut prompt: Tokens = self
+            .post_server(
+                instance,
+                "/tokenize",
+                &serde_json::json!({"content": rendered.prompt, "add_special": false, "parse_special": true}),
+            )
+            .await?;
+        // Tokenized separately so the reply prefix never merges with the prompt.
+        let reply: Tokens = self
+            .post_server(
+                instance,
+                "/tokenize",
+                &serde_json::json!({"content": llama_decisions::REPLY_PREFIX, "add_special": false}),
+            )
+            .await?;
+        prompt.tokens.extend(reply.tokens);
+        if prompt.tokens.len() > DECISION_MAX_TOKENS {
+            return Err(Error::InvalidRequest(format!(
+                "question '{}' with its state needs {} tokens; the limit is {DECISION_MAX_TOKENS}",
+                question.id(),
+                prompt.tokens.len()
+            )));
+        }
+        Ok(prompt.tokens)
     }
 
     fn apply_model_config(cmd: &mut Command, model_config: &LlamaCppModelConfig) {
@@ -1806,6 +1903,95 @@ impl InferenceEngine for LlamaCppEngine {
         Ok(Box::pin(stream))
     }
 
+    fn supports_decisions(&self, model_id: &str) -> bool {
+        self.model_config(model_id)
+            .is_some_and(|config| config.decisions)
+    }
+
+    async fn decide(&self, model_id: &str, request: &DecisionRequest) -> Result<DecisionResponse> {
+        if !self.supports_decisions(model_id) {
+            return Err(Error::NotSupported(format!(
+                "model '{model_id}' is not configured for semantic decisions"
+            )));
+        }
+        let start = Instant::now();
+        let semaphore = self.inference_semaphore(model_id).await;
+        let mut answers = Vec::with_capacity(request.questions.len());
+        let mut usage = DecisionUsage {
+            question_count: request.questions.len(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            cached_tokens: None,
+        };
+        let mut inference = Duration::ZERO;
+        for question in &request.questions {
+            // One permit per question, so a long list lets chat requests in between.
+            let _permit = semaphore
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| Error::Internal(format!("Inference semaphore error: {}", e)))?;
+            let instance = self.ensure_server(model_id).await?;
+            let prompt = self
+                .decision_prompt(&instance, &request.state, question)
+                .await?;
+            let sent = Instant::now();
+            let completion: llama_decisions::Completion = self
+                .post_server(
+                    &instance,
+                    "/completion",
+                    &serde_json::json!({
+                        "prompt": prompt,
+                        "n_predict": 1,
+                        "temperature": 0,
+                        "n_probs": llama_decisions::TOP_TOKENS,
+                        "post_sampling_probs": false,
+                        // Questions share the state, which comes first.
+                        "cache_prompt": request.questions.len() > 1,
+                    }),
+                )
+                .await?;
+            inference += sent.elapsed();
+            instance.touch().await;
+            let probabilities = llama_decisions::option_probabilities(question, &completion)
+                .map_err(Error::InferenceFailed)?;
+            answers.push(
+                question
+                    .answer(&probabilities)
+                    .map_err(Error::InferenceFailed)?,
+            );
+            usage.prompt_tokens += prompt.len() as u64;
+            usage.completion_tokens += 1;
+            if let Some(cached) = completion.timings.cache_n {
+                *usage.cached_tokens.get_or_insert(0) += cached;
+            }
+        }
+        let revision = self
+            .revisions
+            .get(model_id)
+            .unwrap_or_else(|| "unknown".into());
+        let total = start.elapsed();
+        let response = DecisionResponse {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            model: request.model.clone(),
+            revision: revision.clone(),
+            answers,
+            usage,
+            timing: DecisionTiming {
+                prepare_ms: total.saturating_sub(inference).as_secs_f64() * 1000.0,
+                inference_ms: inference.as_secs_f64() * 1000.0,
+                queue_ms: 0.0,
+                total_ms: total.as_secs_f64() * 1000.0,
+            },
+            calibrated: false,
+            upstream_temperature_applied: false,
+        };
+        response
+            .validate_for(request, &revision, false)
+            .map_err(Error::InferenceFailed)?;
+        Ok(response)
+    }
+
     async fn embed(&self, model_id: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
         if !Self::is_embedding_model(model_id) {
             return Err(Error::InvalidRequest(format!(
@@ -1915,6 +2101,108 @@ mod tests {
             model_extra_args: HashMap::new(),
             batch_size: 1,
         }
+    }
+
+    /// Stands in for llama-server: answers "1" and records what it was asked.
+    async fn fake_llama_server() -> (u16, Arc<std::sync::Mutex<Vec<Value>>>) {
+        use simple_server::web::{routing::post, Json, Router};
+        let seen: Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+        let log = seen.clone();
+        let app = Router::new()
+            .route(
+                "/apply-template",
+                post(|Json(body): Json<Value>| async move {
+                    let user = body["messages"][1]["content"].as_str().unwrap().to_string();
+                    Json(serde_json::json!({ "prompt": user }))
+                }),
+            )
+            .route(
+                "/tokenize",
+                post(|Json(body): Json<Value>| async move {
+                    let words = body["content"].as_str().unwrap().split(' ').count();
+                    Json(serde_json::json!({"tokens": vec![7; words]}))
+                }),
+            )
+            .route(
+                "/completion",
+                post(move |Json(body): Json<Value>| {
+                    log.lock().unwrap().push(body);
+                    async {
+                        Json(serde_json::json!({"timings": {"cache_n": 3},
+                            "completion_probabilities": [{"top_logprobs": [
+                                {"id": 16, "token": "1", "logprob": -0.1},
+                                {"id": 15, "token": "0", "logprob": -2.5}]}]}))
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            simple_server::web::serve(listener, app, simple_server::lifecycle::Shutdown::new())
+                .await
+                .unwrap()
+        });
+        (port, seen)
+    }
+
+    #[tokio::test]
+    async fn decisions_read_option_probabilities_without_generating_text() {
+        let (port, seen) = fake_llama_server().await;
+        let mut config = test_config();
+        config.models.insert(
+            "qwen4".into(),
+            LlamaCppModelConfig {
+                decisions: true,
+                ..Default::default()
+            },
+        );
+        let engine = LlamaCppEngine::new(config);
+        assert!(engine.supports_decisions("Qwen4") && !engine.supports_decisions("other"));
+        let child = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let instance = Arc::new(ServerInstance::new("Qwen4".into(), port, 1.0, child));
+        instance.set_state(ServerState::Ready).await;
+        engine
+            .servers
+            .write()
+            .await
+            .insert("Qwen4".into(), instance);
+
+        let mut request: DecisionRequest = serde_json::from_value(serde_json::json!({
+            "model": "Qwen4", "state": "Refund me",
+            "questions": [
+                {"id": "refund", "type": "boolean", "instruction": "Refund?"},
+                {"id": "team", "type": "choice", "instruction": "Team?", "options": [
+                    {"id": "tech", "description": "Bugs"}, {"id": "billing", "description": "Money"}]}
+            ]
+        }))
+        .unwrap();
+        let response = engine.decide("Qwen4", &request).await.unwrap();
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["answers"][0]["value"], true);
+        assert_eq!(json["answers"][1]["selected"], "billing");
+        assert_eq!(json["usage"]["completion_tokens"], 2);
+        assert_eq!(json["usage"]["cached_tokens"], 6);
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[0]["n_predict"], 1);
+            assert_eq!(seen[0]["cache_prompt"], true);
+        }
+
+        request.state = Value::String("word ".repeat(DECISION_MAX_TOKENS));
+        assert!(matches!(
+            engine.decide("Qwen4", &request).await,
+            Err(Error::InvalidRequest(_))
+        ));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(matches!(
+            engine.decide("other", &request).await,
+            Err(Error::NotSupported(_))
+        ));
     }
 
     #[test]
@@ -2220,6 +2508,7 @@ mod tests {
     #[test]
     fn test_model_profile_builds_llama_server_arguments() {
         let profile = LlamaCppModelConfig {
+            decisions: false,
             context_size: None,
             reasoning: Some(LlamaCppReasoningConfig::Controls(
                 LlamaCppReasoningControls {

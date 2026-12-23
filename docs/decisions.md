@@ -1,4 +1,7 @@
-# Semantic decisions with JEV-9B
+# Semantic decisions
+
+Decisions run on JEV-9B or on a llama.cpp chat model that has them enabled
+(see [Decisions on a chat model](#decisions-on-a-chat-model)). The API is the same.
 
 In the web interface, open **Decisions**, enter text or choose JSON, and add
 yes/no, choice, or rating questions. Click **Load example** for a ready-to-run
@@ -56,7 +59,69 @@ The existing `/v1/classifications` NLI endpoint is separate and unchanged.
 A subsequent chat request switches the GPU back to its requested chat model.
 There is no need to start or stop Docker containers manually.
 
-## Deployment
+## Not enough information
+
+Without a way out, a model has to pick an answer even when the state does not
+contain one. Set `"allow_not_enough_information": true` on a question to add that
+option. It is off by default, so existing callers see no change.
+
+```json
+{"id":"env", "type":"boolean", "instruction":"The environment caused the failure.",
+ "allow_not_enough_information": true}
+```
+
+`probabilities` then has a `not_enough_information` key, and `value` (`selected`
+for a choice) is `null` when it is the most likely answer. Otherwise a rating's
+`value` is the expected level given that the model did not abstain. The option ID
+`not_enough_information` is reserved on such questions. JEV-9B rejects the flag
+with HTTP 400.
+
+## Decisions on a chat model
+
+A llama.cpp model serves decisions from the weights already loaded for chat:
+no second model, and no GPU swap between chat and decisions. Each option gets a
+one-token code and the runner reads the probabilities of those codes at one
+position, so nothing is generated beyond that token. The prompt is the one from
+[novyn/Qwen4-35B-A3B-Decision-Model](https://huggingface.co/novyn/Qwen4-35B-A3B-Decision-Model).
+
+Enable it in the runner's model profile:
+
+```toml
+[engines.llama_cpp.models."Qwen4-35B-A3B-UD-IQ4_XS"]
+decisions = true
+```
+
+Then list the model in the gateway, under every name runners advertise, as for
+`fast`. The first entry serves `class:semantic_decisions`:
+
+```toml
+[models]
+fast = ["qwen4-35b-a3b", "Qwen4-35B-A3B-UD-IQ4_XS"]
+semantic_decisions = ["qwen4-35b-a3b", "Qwen4-35B-A3B-UD-IQ4_XS"]
+```
+
+Every runner that advertises one of these names needs `decisions = true`,
+otherwise requests routed to it fail. Update all runners before the gateway.
+Only enable models checked against labelled cases: the option codes must be single
+tokens and the chat template must be able to turn thinking off. A reply where the options hold less
+than half of the probability is an error, not an answer. No temperature is
+applied, so `upstream_temperature_applied` is false; `revision` is `unknown`
+until the runner has hashed the weights. Questions queue with chat requests, one
+inference slot per question.
+
+Measured on 2026-12-23 on the RTX 3090, sending the prompts straight to
+llama-server, before this was implemented in the runner:
+
+| | Qwen4-35B-A3B UD-IQ4_XS | JEV-9B |
+|---|---|---|
+| JevBench public, 231 questions | 200 | 179 |
+| Same, with "not enough information" | 203 | 179 |
+| `tests/fixtures/semantic-quality.json`, 24 labelled | 24 | 24 |
+
+JEV-9B was faster on short cases (0.10 s against 0.19 s) and less often
+overconfident without the extra option.
+
+## Deployment (JEV-9B)
 
 Deploy the gateway first, then the RTX runner. Set
 `models.semantic_decisions = ["autotrust/JEV-9B"]` in gateway configuration and

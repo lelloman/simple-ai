@@ -280,7 +280,42 @@ impl StatusCollector {
                         else if !engine.is_healthy { CapabilityStatus::Error { message: "decision runtime unhealthy".into() } }
                         else { CapabilityStatus::Unloaded },
                     model_id: model.id.clone(), active_requests: 0, avg_latency_ms: None,
-                    metadata: Some(serde_json::json!({"types":["boolean","choice","rating"],"max_options":16,"max_questions":128,"context":18432,"revision":simple_ai_common::DECISION_REVISION})),
+                    metadata: Some(serde_json::json!({"types":["boolean","choice","rating"],"max_options":16,"max_questions":128,"context":simple_ai_common::DECISION_MAX_TOKENS,"revision":simple_ai_common::DECISION_REVISION})),
+                });
+            }
+        }
+
+        // Chat models that also serve decisions, on the same loaded weights.
+        for engine in engines
+            .iter()
+            .filter(|engine| engine.engine_type == "llama_cpp")
+        {
+            for model in &engine.available_models {
+                let local = self.resolve_to_local(&model.id);
+                if !self.config.engines.llama_cpp.as_ref().is_some_and(|c| {
+                    c.models
+                        .iter()
+                        .any(|(id, m)| m.decisions && id.eq_ignore_ascii_case(&local))
+                }) {
+                    continue;
+                }
+                capabilities.push(CapabilityInfo {
+                    capability: Capability::SemanticDecisions,
+                    status: if engine.loaded_models.contains(&model.id) {
+                        CapabilityStatus::Loaded
+                    } else {
+                        CapabilityStatus::Unloaded
+                    },
+                    model_id: model.id.clone(),
+                    active_requests: 0,
+                    avg_latency_ms: None,
+                    metadata: Some(serde_json::json!({
+                        "types": ["boolean", "choice", "rating"],
+                        "max_options": 16,
+                        "max_questions": 128,
+                        "context": simple_ai_common::DECISION_MAX_TOKENS,
+                        "not_enough_information": true,
+                    })),
                 });
             }
         }

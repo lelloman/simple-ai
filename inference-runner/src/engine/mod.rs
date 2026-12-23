@@ -15,6 +15,7 @@ pub use decisions::DecisionEngine;
 pub use extraction::ExtractionEngine;
 mod halogen;
 mod llama_cpp;
+mod llama_decisions;
 mod ollama;
 mod registry;
 mod tts;
@@ -196,6 +197,11 @@ pub trait InferenceEngine: Send + Sync {
             "Text extraction not supported by {} engine",
             self.engine_type()
         )))
+    }
+
+    /// Whether `decide` works for this model.
+    fn supports_decisions(&self, _model_id: &str) -> bool {
+        false
     }
 
     async fn decide(

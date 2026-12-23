@@ -303,7 +303,7 @@
                             <form id="decision-form" onsubmit="event.preventDefault(); runDecisions()" class="rounded-lg bg-white p-5 shadow">
                                 <fieldset id="decision-fields" class="space-y-5">
                                     <div class="flex flex-wrap items-center justify-between gap-3">
-                                        <div><h2 class="font-semibold text-gray-900">Ask JEV-9B</h2><p class="text-sm text-gray-500">Evaluate one situation with several questions.</p></div>
+                                        <div><h2 class="font-semibold text-gray-900">Ask the decision model</h2><p class="text-sm text-gray-500">Evaluate one situation with several questions.</p></div>
                                         <button type="button" onclick="loadDecisionExample()" class="rounded-md border px-3 py-2 text-sm">Load example</button>
                                     </div>
                                     <div>
@@ -3830,6 +3830,10 @@
             header.append(title, type, remove); card.append(header);
             decisionLabeledInput(card, 'Question', question.instruction || '').dataset.instruction = '';
             const extra = decisionElement('div', 'space-y-2'); card.append(extra);
+            const abstain = decisionElement('label', 'flex items-center gap-2 text-sm text-gray-600');
+            const abstainBox = decisionElement('input');
+            abstainBox.type = 'checkbox'; abstainBox.dataset.abstain = ''; abstainBox.checked = !!question.allow_not_enough_information;
+            abstain.append(abstainBox, decisionElement('span', '', 'Allow “not enough information”')); card.append(abstain);
             const typeDrafts = {};
             let previousType = type.value;
             const renderOptions = (data = {}) => {
@@ -3897,6 +3901,7 @@
                     question.levels = [...card.querySelectorAll('[data-level]')].map(input => input.value.trim());
                     if (question.levels.length !== 6 || question.levels.some(value => !value || [...value].length > 8192)) throw new Error(`Fill all six rating levels for question ${index + 1}.`);
                 }
+                if (card.querySelector('[data-abstain]').checked) question.allow_not_enough_information = true;
                 return question;
             });
             if (!questions.length || questions.length > 128) throw new Error('Add 1–128 questions.');
@@ -3915,7 +3920,9 @@
                 const labels = answer.type === 'boolean' ? {false: 'No', true: 'Yes'} : answer.type === 'choice'
                     ? Object.fromEntries(question.options.map(option => [option.id, option.description]))
                     : Object.fromEntries(question.levels.map((level, i) => [String(i), `${i} — ${level}`]));
-                const value = answer.type === 'boolean' ? (answer.value ? 'Yes' : 'No') : answer.type === 'choice'
+                if (question.allow_not_enough_information) labels.not_enough_information = 'Not enough information';
+                const abstained = (answer.type === 'choice' ? answer.selected : answer.value) == null;
+                const value = abstained ? 'Not enough information' : answer.type === 'boolean' ? (answer.value ? 'Yes' : 'No') : answer.type === 'choice'
                     ? labels[answer.selected] : `${Number(answer.value).toFixed(2)} / 5 (expected rating)`;
                 card.append(decisionElement('p', 'break-words text-lg font-semibold text-primary-700', value));
                 Object.entries(labels).forEach(([key, label]) => {
@@ -3948,7 +3955,7 @@
             document.getElementById('decision-metadata').textContent = '';
             const status = document.getElementById('decision-status');
             const started = Date.now();
-            const update = () => { status.textContent = `Evaluating… ${Math.floor((Date.now() - started) / 1000)} s. Waking the server or loading JEV can take a few minutes.`; };
+            const update = () => { status.textContent = `Evaluating… ${Math.floor((Date.now() - started) / 1000)} s. Waking the server or loading the model can take a few minutes.`; };
             update(); const timer = setInterval(update, 1000);
             try {
                 const response = await apiFetch('/v1/decisions', {method: 'POST', body: JSON.stringify(request), errorDetail: true});
