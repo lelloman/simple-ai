@@ -71,6 +71,9 @@ podman rm -f "$NAME" >/dev/null 2>&1 || true
 # SELinux labels are off for this container: it can't open the uverbs nodes
 # otherwise. The image's rdma-core has no USB4 provider, so RDMAV_DRIVERS adds
 # the one built by build-usb4-provider.sh.
+# gufo-cache keeps ~/.cache across runs: Gufo caches each GGUF's SHA-256 there
+# (gufo/gguf-sha256-v1, keyed by inode, size and timestamps), and without it
+# every start hashes ~220 GiB on one core, about 2.5 minutes.
 podman run -d --name "$NAME" --network host \
     --userns=keep-id:uid=1000,gid=1000 --group-add keep-groups \
     --device /dev/kfd --device /dev/dri "${devices[@]}" \
@@ -79,6 +82,7 @@ podman run -d --name "$NAME" --network host \
     -v "$PROVIDER:/opt/usb4/libusb4_rdma-rdmav65.so:ro" \
     -e RDMAV_DRIVERS=/opt/usb4/libusb4_rdma \
     -v gufo-state:/home/gufo/.local/share/gufo \
+    -v gufo-cache:/home/gufo/.cache \
     "$IMAGE" \
     gufo serve "${serve[@]}" llm \
     --model "$M/UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf" \
