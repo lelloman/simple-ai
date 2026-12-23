@@ -104,3 +104,21 @@ In halo2's runner config, restore the commented Halogen block and point
 `code:smart` at `qwen3.8-flash-next-uncensored-iq4xs`, then redeploy halo2.
 Flash-Next's weights and `simple-ai-halogen.service` are still on halo2.
 halo1's rank 1 can stay: it waits without using GPU memory.
+
+## Revisit: batching on a newer Gufo
+
+Gufo 0.44.0 never batches DeepSeek across the pair. Every request logs
+`batch_width=1 plan=serial-fallback`, with 1, 2 or 4 sessions, speculative
+decoding on or off, and 262k or 32k context (tested 2026-12-23). Parallel
+requests only take turns, so `gufo-rank.sh` runs one session and queues them.
+
+When a Gufo release mentions batched decode for DeepSeek V4.1 under tensor
+parallelism, bump `GUFO_IMAGE` on both halos. Deploy only while neither rank
+is running or loading. Then run 1, 2 and 4 parallel 512-token requests with
+`--sessions 4`, with speculative on and off, and check `batch_width` in rank
+0's log. Raise `SESSIONS` if the combined rate beats today's baseline:
+
+| Parallel 512-token requests | 1 | 2 | 4 |
+|---|---|---|---|
+| Speculative (dspark), tok/s combined | 33.6 | 29.4 | 28.2 |
+| Speculative off, tok/s combined | 26.0 | 25.9 | 26.1 |
