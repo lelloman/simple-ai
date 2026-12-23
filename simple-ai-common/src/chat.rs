@@ -448,6 +448,26 @@ mod tests {
             .is_none());
     }
 
+    /// llama.cpp only lets a model write optional fields in the schema's
+    /// order. Sorted, `choices` would come before `name` and `type`, and a
+    /// model that has written those could no longer add it.
+    #[test]
+    fn schemas_keep_their_field_order() {
+        let schema = r#"{"type":"object","properties":{"name":{},"type":{},"choices":{}}}"#;
+        let json = format!(
+            r#"{{"messages":[],"tools":[{{"type":"function","function":{{"name":"t","parameters":{schema}}}}}],"response_format":{schema}}}"#
+        );
+        let request: ChatCompletionRequest = serde_json::from_str(&json).unwrap();
+        // As the gateway forwards it, and as a runner reads it and sends it on.
+        let forwarded = serde_json::to_value(&request).unwrap().to_string();
+        let received: ChatCompletionRequest = serde_json::from_str(&forwarded).unwrap();
+        assert_eq!(
+            received.tools.unwrap()[0]["function"]["parameters"].to_string(),
+            schema
+        );
+        assert_eq!(received.response_format.unwrap().to_string(), schema);
+    }
+
     #[test]
     fn test_chat_completion_request_defaults() {
         let json = r#"{"messages": [{"role": "user", "content": "Hello"}]}"#;
