@@ -2,7 +2,7 @@ use crate::{
     error::{Error, Result},
     state::AppState,
 };
-use simple_ai_common::{DecisionRequest, DecisionResponse, DECISION_BODY_LIMIT, DECISION_MODEL};
+use simple_ai_common::{DecisionRequest, DecisionResponse, DECISION_BODY_LIMIT};
 use simple_server::web::{extract::State, routing::post, Json, Router};
 use std::{
     sync::Arc,
@@ -32,7 +32,7 @@ async fn decide(
         .resolve_engine_for_model(&resolved)
         .await
         .ok_or_else(|| Error::ModelNotFound(resolved.clone()))?;
-    if engine.engine_type() != "decisions" || local != DECISION_MODEL {
+    if !engine.supports_decisions(&local) {
         return Err(Error::InvalidRequest(
             "model does not support semantic decisions".into(),
         ));

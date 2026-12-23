@@ -81,6 +81,8 @@ port = 9
 [models]
 # Multilingual entities, records, relations and label classification.
 information_extraction = ["fastino/gliner2.5-multi-v1"]
+# The first model serves the class. A llama.cpp chat model with `decisions = true`
+# in the runner profile can be listed here and under `fast` or `big` as well.
 semantic_decisions = ["autotrust/JEV-9B"]
 # Model classification for routing and permissions.
 # Users with "model:specific" role can request exact models.

@@ -707,10 +707,11 @@ impl RequestScheduler {
         }
         // Class and concrete selectors share a preparation flight for the same
         // model. It outlives the winning request so RTX still finishes loading.
-        let key = match request {
-            ModelRequest::Specific(id) => id.clone(),
-            _ => simple_ai_common::DECISION_MODEL.to_string(),
-        };
+        let key = self
+            .wake_service
+            .decision_model(request)
+            .ok_or(RouterError::NoRunners)?
+            .to_string();
         let mut flights = self.decision_races.lock().await;
         let mut wol_sent = false;
         let completion = if let Some(receiver) = flights.get(&key) {
@@ -734,7 +735,7 @@ impl RequestScheduler {
                             .prepare_speculative_target(&request_id, &selector, &target)
                             .await;
                         if let Err(ref e) = result {
-                            tracing::warn!(runner=%target.id, error=%e, "JEV preparation failed");
+                            tracing::warn!(runner=%target.id, error=%e, "Decision model preparation failed");
                         }
                         result.err().map(|e| format!("{}: {}", target.id, e))
                     }
@@ -760,7 +761,7 @@ impl RequestScheduler {
                     self.router_telemetry
                         .emit(
                             "decision_ready_selected",
-                            format!("Selected ready JEV runner {}", plan.runner.id),
+                            format!("Selected ready decision runner {}", plan.runner.id),
                             Some(request_id.into()),
                             Some(plan.runner.id.clone()),
                             Some(plan.resolved_model.clone()),
@@ -770,14 +771,14 @@ impl RequestScheduler {
                 }
                 if let Some(errors) = completion.borrow().clone() {
                     return Err(SchedulerError::Router(RouterError::ConnectionFailed(
-                        format!("No JEV runner became ready: {errors}"),
+                        format!("No decision runner became ready: {errors}"),
                     )));
                 }
                 sleep(Duration::from_millis(100)).await;
             }
         })
         .await
-        .map_err(|_| RouterError::ConnectionFailed("Timed out preparing JEV runners".into()))?
+        .map_err(|_| RouterError::ConnectionFailed("Timed out preparing decision runners".into()))?
     }
 
     async fn prepare_speculative_target(
@@ -2755,6 +2756,43 @@ mod decision_race_tests {
             .unwrap();
         assert_eq!(next.plan.runner.id, "rtx");
         assert_eq!(rtx.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn chat_model_that_also_serves_decisions_is_found_and_woken() {
+        // The same model listed as `fast` and as `semantic_decisions`.
+        let (s, audit) = setup_with_fast(true);
+        runner(&s, &audit, "rtx", "gpu-server", true, Duration::ZERO, false).await;
+        for selector in ["class:semantic_decisions", DECISION_MODEL] {
+            let request = ModelRequest::parse(selector);
+            let targets = s
+                .wake_service
+                .decision_race_targets(&request)
+                .await
+                .unwrap();
+            assert_eq!(targets.len(), 1, "{selector}");
+            let ready = s
+                .prepare_decision_race("t", selector, &request)
+                .await
+                .unwrap();
+            assert_eq!(ready.plan.runner.id, "rtx");
+        }
+        // Without the readiness race the ordinary class selection finds it too.
+        let plan = s
+            .inference_router
+            .plan_request("class:semantic_decisions")
+            .await
+            .unwrap();
+        assert_eq!(plan.resolved_model, DECISION_MODEL);
+        // Chat requests for the model keep their chat class.
+        assert_eq!(
+            ModelRequest::parse(DECISION_MODEL).effective_class(&ModelsConfig {
+                fast: vec![DECISION_MODEL.into()],
+                semantic_decisions: vec![DECISION_MODEL.into()],
+                ..Default::default()
+            }),
+            Some(super::super::ModelClass::Fast)
+        );
     }
 
     #[tokio::test]

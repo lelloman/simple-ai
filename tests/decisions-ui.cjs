@@ -23,6 +23,7 @@ const assert = require('node:assert/strict');
             if (failure) return route.fulfill({status:429, body:JSON.stringify({error:{message:'Decision queue full'}})});
             const answers = lastRequest.questions.map(q => {
                 const base = {id:q.id, type:q.type};
+                if (q.allow_not_enough_information) return {...base, value:null, probabilities:{false:0.1,true:0.1,not_enough_information:0.8}};
                 if (q.type === 'boolean') return {...base, value:true, probabilities:{false:0.1,true:0.9}};
                 if (q.type === 'choice') return {...base, selected:q.options[0].id, probabilities:Object.fromEntries(q.options.map((o,i)=>[o.id,i===0 ? 0.9 : 0.1]))};
                 return {...base,value:3,levels:q.levels,probabilities:{0:0,1:0,2:0,3:1,4:0,5:0}};
@@ -62,6 +63,14 @@ const assert = require('node:assert/strict');
         assert.equal(await page.locator('#decision-copy').isDisabled(), false);
         await page.evaluate(() => { showPage('chat'); showPage('decisions'); renderCurrentPage(); });
         assert.equal(await page.locator('#decision-state').inputValue(), '{"message":"refund"}');
+        // Abstaining is opt-in per question.
+        assert.equal(lastRequest.questions.some(q => 'allow_not_enough_information' in q), false);
+        await page.locator('[data-abstain]').first().check();
+        await page.locator('#decision-run').click();
+        await page.waitForFunction(() => !decisionBusy);
+        assert.equal(lastRequest.questions[0].allow_not_enough_information, true);
+        assert.equal(lastRequest.questions[1].allow_not_enough_information, undefined);
+        assert.match(await page.locator('#decision-results > article').first().textContent(), /Not enough information.*80\.0%/);
         // Switching types preserves option drafts.
         const type = page.locator('[data-type]').nth(1);
         await type.selectOption('boolean'); await type.selectOption('choice');

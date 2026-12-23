@@ -435,6 +435,10 @@ pub struct LlamaCppModelConfig {
     /// Optional model-native MTP speculative decoding configuration.
     #[serde(default)]
     pub mtp: Option<LlamaCppMtpConfig>,
+    /// Serve `/v1/decisions` with this model by reading the probabilities of
+    /// the option tokens. Only for models checked to answer in that format.
+    #[serde(default)]
+    pub decisions: bool,
     /// Additional model-specific llama-server arguments.
     #[serde(default)]
     pub extra_args: Vec<String>,

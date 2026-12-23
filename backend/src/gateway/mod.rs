@@ -30,7 +30,9 @@ pub use batch_queue::{BatchQueue, BatchQueueConfig, BatchedResponse, ModelQueueS
 pub use deferred::{
     DeferredGroupStats, DeferredPermit, DeferredQueue, DeferredQueueConfig, RouterResidency,
 };
-pub use model_class::{can_request_model, classify_model, ModelClass, ModelRequest};
+pub use model_class::{
+    can_request_model, classify_model, model_serves_class, ModelClass, ModelRequest,
+};
 pub use pressure::{PressureLevel, PressureSnapshot, PressureTracker};
 pub use registry::{CapacityReservation, ConnectedRunner, RunnerEvent, RunnerRegistry};
 pub use router::{

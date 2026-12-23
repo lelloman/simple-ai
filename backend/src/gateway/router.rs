@@ -18,7 +18,7 @@ use super::affinity::{
     random_affinity_secret, AffinityBinding, AffinityContext, AffinityRemovalReason, AffinityStore,
     PromptCacheKeyError, ValidatedPromptCacheKey,
 };
-use super::model_class::{classify_model, ModelClass, ModelRequest};
+use super::model_class::{classify_model, model_serves_class, ModelClass, ModelRequest};
 use super::{CapacityReservation, ConnectedRunner, RunnerRegistry};
 use crate::audit::{AuditLogger, RunnerMetricRow};
 use crate::circuit_breaker::CircuitBreaker;
@@ -930,7 +930,7 @@ impl InferenceRouter {
             let Some(model) = runner
                 .available_models()
                 .into_iter()
-                .find(|model| classify_model(model, &self.models_config) == Some(class))
+                .find(|model| model_serves_class(model, class, &self.models_config))
             else {
                 continue;
             };
@@ -1581,7 +1581,7 @@ impl InferenceRouter {
                 .flat_map(|e| e.available_models.iter())
                 .collect();
             for model in models {
-                if classify_model(&model.id, &self.models_config) == Some(class) {
+                if model_serves_class(&model.id, class, &self.models_config) {
                     let target = if runner.has_model_or_alias(&model.id) {
                         &mut loaded_candidates
                     } else if runner.has_resource_conflict_for_model(&model.id) {

@@ -110,6 +110,19 @@ pub fn classify_model(model_id: &str, config: &ModelsConfig) -> Option<ModelClas
     }
 }
 
+/// Whether requests for `class` may be served by this model.
+///
+/// A model has one class, except that a chat model can also serve decisions:
+/// it is then listed under both, and `classify_model` reports the chat class.
+pub fn model_serves_class(model_id: &str, class: ModelClass, config: &ModelsConfig) -> bool {
+    classify_model(model_id, config) == Some(class)
+        || (class == ModelClass::SemanticDecisions
+            && config
+                .semantic_decisions
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(model_id)))
+}
+
 /// Parsed model request - either a specific model or a class.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ModelRequest {

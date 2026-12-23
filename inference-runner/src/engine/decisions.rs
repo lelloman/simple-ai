@@ -123,7 +123,7 @@ impl DecisionEngine {
             name: "JEV-9B semantic decisions".into(),
             size_bytes: None,
             parameter_count: Some(9_000_000_000),
-            context_length: Some(18432),
+            context_length: Some(DECISION_MAX_TOKENS as u32),
             quantization: Some("BF16".into()),
             modified_at: None,
             reasoning: None,
@@ -189,7 +189,19 @@ impl InferenceEngine for DecisionEngine {
         let _guard = self.lifecycle.lock().await;
         self.stop().await
     }
+    fn supports_decisions(&self, model_id: &str) -> bool {
+        model_id == DECISION_MODEL
+    }
     async fn decide(&self, _: &str, request: &DecisionRequest) -> Result<DecisionResponse> {
+        if request
+            .questions
+            .iter()
+            .any(DecisionQuestion::allows_not_enough_information)
+        {
+            return Err(Error::InvalidRequest(
+                "JEV does not support allow_not_enough_information".into(),
+            ));
+        }
         let _guard = self.lifecycle.lock().await;
         let result = self
             .client
@@ -219,7 +231,7 @@ impl InferenceEngine for DecisionEngine {
             .await
             .map_err(|e| Error::Communication(e.to_string()))?;
         response
-            .validate_for(request, DECISION_REVISION)
+            .validate_for(request, DECISION_REVISION, true)
             .map_err(Error::Communication)?;
         Ok(response)
     }
