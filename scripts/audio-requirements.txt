@@ -9,7 +9,7 @@ cuda-toolkit==13.5.1
 cycler==0.12.1
 decorator==5.3.2
 einops==0.8.2
-filelock==3.29.0
+filelock==4.3.0
 fonttools==4.69.1
 fsspec==2026.6.0
 hf-xet==1.8.2
@@ -45,7 +45,7 @@ nvidia-nvshmem-cu13==3.9.1
 nvidia-nvtx==13.5.76
 packaging==26.4
 panns-inference==0.1.1
-pillow==12.2.0
+pillow==13.0.0
 platformdirs==4.14.10
 pooch==1.9.0
 pycparser==3.12
@@ -57,7 +57,7 @@ requests==2.34.2
 safetensors==0.8.0
 scikit-learn==1.10.0
 scipy==1.18.1
-setuptools==81.0.0
+setuptools==84.1.0
 six==1.17.0
 soundfile==0.14.0
 soxr==1.2.0
@@ -69,7 +69,7 @@ torchaudio==2.11.1
 torchcodec==0.17.0
 torchlibrosa==0.1.0
 tqdm==4.70.1
-transformers==4.38.2
+transformers==5.25.0
 triton==3.9.0
 typing_extensions==4.16.0
 urllib3==2.8.0
