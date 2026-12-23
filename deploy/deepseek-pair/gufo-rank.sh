@@ -19,7 +19,11 @@ IMAGE=${GUFO_IMAGE:-ghcr.io/gufo-org/toolboxes/gufo-runtime:0.44.0}
 RANK0_PAIR=${GUFO_RANK0_PAIR:-192.168.1.103:29600}
 HTTP_PORT=${GUFO_HTTP_PORT:-8732}
 CONTEXT=${GUFO_CONTEXT:-262144}
-SESSIONS=${GUFO_SESSIONS:-2}
+# One session: Gufo 0.44 never batches DeepSeek across the pair (every config
+# logs plan=serial-fallback), so parallel requests only take turns, which at
+# 262k context is slower than queueing them. Queued conversations still get
+# their context back from the RAM cache.
+SESSIONS=${GUFO_SESSIONS:-1}
 MODELS=${GUFO_MODELS:-$HOME/gufo-models}
 USB4=${GUFO_USB4:-$HOME/gufo-usb4}
 PROVIDER=$USB4/rdma-core/build/lib/libusb4_rdma-rdmav65.so
