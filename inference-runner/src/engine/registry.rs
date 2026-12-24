@@ -423,7 +423,14 @@ impl EngineRegistry {
         model_id: &str,
         request_id: &str,
     ) -> crate::error::Result<ModelLease> {
-        self.acquire_model_with_policy(model_id, request_id, true)
+        self.acquire_model_with_policy(model_id, request_id, true, true)
+            .await
+    }
+
+    /// Like `acquire_model`, but never served by a stand-in.
+    pub async fn acquire_exact_model(&self, model_id: &str) -> crate::error::Result<ModelLease> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        self.acquire_model_with_policy(model_id, &request_id, true, false)
             .await
     }
 
@@ -433,7 +440,7 @@ impl EngineRegistry {
         allow_engine_swap: bool,
         request_id: &str,
     ) -> crate::error::Result<ModelLease> {
-        self.acquire_model_with_policy(model_id, request_id, allow_engine_swap)
+        self.acquire_model_with_policy(model_id, request_id, allow_engine_swap, true)
             .await
     }
 
@@ -442,11 +449,36 @@ impl EngineRegistry {
         model_id: &str,
         request_id: &str,
         allow_engine_swap: bool,
+        allow_stand_in: bool,
     ) -> crate::error::Result<ModelLease> {
-        let (target, engine_model) = self
+        loop {
+            let lease = self
+                .try_acquire_model(model_id, request_id, allow_engine_swap, allow_stand_in)
+                .await?;
+            if let Some(lease) = lease {
+                return Ok(lease);
+            }
+        }
+    }
+
+    /// `None` when a stand-in for the model was loaded or stopped while this
+    /// request was queued, so it has to queue again for the right model.
+    async fn try_acquire_model(
+        &self,
+        model_id: &str,
+        request_id: &str,
+        allow_engine_swap: bool,
+        allow_stand_in: bool,
+    ) -> crate::error::Result<Option<ModelLease>> {
+        let (target, requested) = self
             .resolve_engine_for_model(model_id)
             .await
             .ok_or_else(|| crate::error::Error::ModelNotFound(model_id.to_string()))?;
+        let engine_model = if allow_stand_in {
+            target.serving_model(&requested).await
+        } else {
+            requested.clone()
+        };
         let target_type = target.engine_type().to_string();
         let group = self
             .engine_resources
@@ -557,6 +589,9 @@ impl EngineRegistry {
             }
             (None, Some(access))
         };
+        if allow_stand_in && target.serving_model(&requested).await != engine_model {
+            return Ok(None);
+        }
         // An abandoned HTTP/WebSocket task must not release the gate while an
         // external process is still starting or stopping.
         let work = self.drain.track_existing();
@@ -637,13 +672,13 @@ impl EngineRegistry {
         .await
         .map_err(|e| crate::error::Error::Internal(e.to_string()))??;
         let use_mark = UseMark::new(&self.last_used, target.engine_type());
-        Ok(ModelLease {
+        Ok(Some(ModelLease {
             engine: target,
             engine_model,
             _use: use_mark,
             _resource_guard: resource_guard,
             _batch: batch,
-        })
+        }))
     }
 
     /// Unload `engine` once it has gone `after` without a lease. It must have
@@ -1893,6 +1928,160 @@ mod tests {
         })
         .await
         .expect("failed provider must release GPU without the 600s timeout");
+    }
+
+    /// Serves `main` and `variant`, which stands in for `main` while loaded.
+    #[derive(Default)]
+    struct StandInEngine {
+        loaded: std::sync::Mutex<Option<String>>,
+        loads: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl InferenceEngine for StandInEngine {
+        fn engine_type(&self) -> &'static str {
+            "stand-in"
+        }
+        async fn health_check(&self) -> crate::error::Result<super::super::EngineHealth> {
+            Ok(super::super::EngineHealth {
+                is_healthy: true,
+                version: None,
+                models_loaded: self.loaded.lock().unwrap().iter().cloned().collect(),
+            })
+        }
+        async fn list_models(&self) -> crate::error::Result<Vec<super::super::ModelInfo>> {
+            Ok(vec![])
+        }
+        async fn get_model(
+            &self,
+            id: &str,
+        ) -> crate::error::Result<Option<super::super::ModelInfo>> {
+            Ok(Some(super::super::ModelInfo {
+                id: id.into(),
+                name: id.into(),
+                revision: None,
+                size_bytes: None,
+                parameter_count: None,
+                context_length: None,
+                quantization: None,
+                modified_at: None,
+                reasoning: None,
+            }))
+        }
+        async fn serving_model(&self, id: &str) -> String {
+            match self.loaded.lock().unwrap().as_deref() {
+                Some("variant") if id == "main" => "variant".into(),
+                _ => id.into(),
+            }
+        }
+        async fn load_model(&self, id: &str) -> crate::error::Result<()> {
+            let mut loaded = self.loaded.lock().unwrap();
+            if loaded.as_deref() != Some(id) {
+                *loaded = Some(id.into());
+                self.loads.lock().unwrap().push(id.into());
+            }
+            Ok(())
+        }
+        async fn unload_model(&self, _: &str) -> crate::error::Result<()> {
+            *self.loaded.lock().unwrap() = None;
+            Ok(())
+        }
+        async fn chat_completion(
+            &self,
+            _: &str,
+            _: &simple_ai_common::ChatCompletionRequest,
+        ) -> crate::error::Result<simple_ai_common::ChatCompletionResponse> {
+            unimplemented!()
+        }
+        async fn chat_completion_stream(
+            &self,
+            _: &str,
+            _: &simple_ai_common::ChatCompletionRequest,
+        ) -> crate::error::Result<super::super::ChatCompletionStream> {
+            unimplemented!()
+        }
+    }
+
+    async fn stand_in_registry() -> (Arc<EngineRegistry>, Arc<StandInEngine>) {
+        let registry = Arc::new(EngineRegistry::new());
+        let engine = Arc::new(StandInEngine::default());
+        registry.register(engine.clone()).await;
+        registry
+            .configure_routes(HashMap::from(["main", "variant"].map(|id| {
+                (
+                    id.to_string(),
+                    ModelRouteConfig {
+                        engine: "stand-in".into(),
+                        engine_model: id.into(),
+                        aliases: vec![],
+                    },
+                )
+            })))
+            .await
+            .unwrap();
+        registry
+            .set_engine_resources(HashMap::from([("stand-in".into(), "gpu".into())]))
+            .await;
+        (registry, engine)
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_serves_the_main_model_without_a_swap_until_unloaded() {
+        let (registry, engine) = stand_in_registry().await;
+        registry.set_min_residency(Duration::from_secs(3600));
+        let named = registry.acquire_model("variant").await.unwrap();
+        // Same owner: joins the held lease instead of waiting out the residency.
+        let main = tokio::time::timeout(Duration::from_secs(5), registry.acquire_model("main"))
+            .await
+            .expect("a stand-in must not count as a swap")
+            .unwrap();
+        assert_eq!(main.engine_model, "variant");
+        drop((named, main));
+
+        registry.set_min_residency(Duration::ZERO);
+        engine.unload_model("variant").await.unwrap();
+        let main = registry.acquire_model("main").await.unwrap();
+        assert_eq!(main.engine_model, "main");
+        assert_eq!(*engine.loads.lock().unwrap(), ["variant", "main"]);
+    }
+
+    #[tokio::test]
+    async fn an_exact_request_replaces_the_stand_in() {
+        let (registry, engine) = stand_in_registry().await;
+        drop(registry.acquire_model("variant").await.unwrap());
+        let exact = registry.acquire_exact_model("main").await.unwrap();
+        assert_eq!(exact.engine_model, "main");
+        assert_eq!(*engine.loads.lock().unwrap(), ["variant", "main"]);
+    }
+
+    #[tokio::test]
+    async fn a_request_queued_behind_a_stand_in_that_stopped_gets_the_main_model() {
+        let (registry, engine) = stand_in_registry().await;
+        let held = registry.acquire_model("variant").await.unwrap();
+        // Wants the exact main model, so it queues for a swap.
+        let exact = tokio::spawn({
+            let registry = registry.clone();
+            async move { drop(registry.acquire_exact_model("main").await.unwrap()) }
+        });
+        wait_for_queue(&registry, 1).await;
+        let main = tokio::spawn({
+            let registry = registry.clone();
+            async move {
+                registry
+                    .acquire_model("main")
+                    .await
+                    .unwrap()
+                    .engine_model
+                    .clone()
+            }
+        });
+        tokio::task::yield_now().await;
+        drop(held);
+        exact.await.unwrap();
+        let served = main.await.unwrap();
+        let loads = engine.loads.lock().unwrap().clone();
+        assert_eq!(Some(&served), loads.last());
+        assert_eq!(loads, ["variant", "main"], "the stand-in must not reload");
     }
 
     fn route(engine_model: &str, aliases: &[&str]) -> ModelRouteConfig {

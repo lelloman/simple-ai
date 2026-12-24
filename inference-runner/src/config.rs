@@ -439,6 +439,11 @@ pub struct LlamaCppModelConfig {
     /// the option tokens. Only for models checked to answer in that format.
     #[serde(default)]
     pub decisions: bool,
+    /// While this model is loaded it also answers for this other model of the
+    /// engine (and so for its aliases), except for `/v1/decisions`. Only a
+    /// request naming this model loads it.
+    #[serde(default)]
+    pub stands_in_for: Option<String>,
     /// Additional model-specific llama-server arguments.
     #[serde(default)]
     pub extra_args: Vec<String>,
