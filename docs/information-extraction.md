@@ -53,9 +53,19 @@ These limits bound service work; they are not promises about quality or the unde
 
 ## Runner setup
 
-GLiNER is deployed only on **Halo 1 and Halo 2**. Extraction is disabled on the RTX runner. Gateway routing preferences and speculative wake targets for `information_extraction` are both `["halo"]`. The public endpoint and model ID are unchanged.
+GLiNER runs on the CPU of the **RTX host** (since 2026-12-24) and of **Halo 2**. The gateway prefers the RTX, which is usually awake for `class:fast`, and uses Halo 2 when it is the one available. Only the RTX is woken for extraction. The public endpoint and model ID are unchanged.
 
-On each Halo runner, copy `scripts/setup-extraction.sh` and `scripts/extraction-requirements.txt` together and run:
+On the RTX host GLiNER must stay on the CPU: Qwen4 leaves about 1.5 GB of the GPU free. Measured there on 2026-12-24 (i7-9700K, 8 threads, about 1.9 GB of RAM), beside Qwen4-35B-A3B on the RTX 3090:
+
+| Extraction load | Qwen4 request time | Extraction median |
+| --- | ---: | ---: |
+| None | baseline | 71 ms (without Qwen4 running) |
+| One request per second | +1–3% | 134 ms |
+| Nonstop | +8–14% | 126 ms |
+
+Four extraction threads slowed Qwen4 more under nonstop load (+15–18%), so keep eight. The first request after a load takes about 8.5 s.
+
+On each runner, copy `scripts/setup-extraction.sh` and `scripts/extraction-requirements.txt` together and run:
 
 ```bash
 bash setup-extraction.sh /home/lelloman/.simple-ai-extraction cpu
@@ -86,10 +96,10 @@ Gateway configuration:
 information_extraction = ["fastino/gliner2.5-multi-v1"]
 
 [routing.class_preferences]
-information_extraction = ["halo"]
+information_extraction = ["gpu-server", "halo"]
 
 [routing.speculative_wake_targets]
-information_extraction = ["halo"]
+information_extraction = ["gpu-server"]
 ```
 
 Deploy the gateway before updated runners: older gateways cannot decode the new capability enum. Runner configs without extraction remain compatible because it defaults to disabled. For rollback, disable extraction on runners before rolling back the gateway.
