@@ -46,4 +46,6 @@ A CPU control run in the **same ROCm container** gave medians of **43.96 / 389.1
 
 ## Halo-only serving decision
 
+> Superseded on 2026-12-24: extraction also runs on the RTX host's CPU. See [information extraction](../../information-extraction.md#runner-setup).
+
 After the CPU/GPU comparison, serving was restricted to Halo 1 and Halo 2. Extraction is disabled in the RTX runner configuration, and the gateway now uses `["halo"]` for both extraction class preferences and speculative wake targets. Verified that RTX no longer advertises the model, both Halos still perform extraction, and the public gateway continues to list GLiNER. The earlier three-runner rollout and RTX measurements above are historical validation records.
