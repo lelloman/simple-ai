@@ -92,7 +92,7 @@ jobs:
       - name: Install tarpaulin
         run: test -x ~/.cargo/bin/cargo-tarpaulin || cargo install cargo-tarpaulin --locked --version 0.39.0
       # Reported, not gated: the old GitHub job asked for 80 %, but it never ran and
-      # the backend measures 67.6 % (2026-12-26). .github/workflows/tests.yml stays,
+      # the backend measures about 66 % (2026-12-26). .github/workflows/tests.yml stays,
       # with that threshold, until a gate is decided.
       # The LLVM engine: job containers may not ptrace, tarpaulin's default.
       - name: Coverage
