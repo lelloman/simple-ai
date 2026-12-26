@@ -1,3 +1,6 @@
+// MAVEN_CENTRAL_MIRROR (CI: the homelab Maven cache) replaces Maven Central when
+// set, so builds do not depend on Central's per-IP download limits. Both blocks
+// repeat the lookup because pluginManagement is evaluated before the rest.
 pluginManagement {
     repositories {
         google {
@@ -7,7 +10,9 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
-        mavenCentral()
+        System.getenv("MAVEN_CENTRAL_MIRROR")?.let { url ->
+            maven(url) { isAllowInsecureProtocol = url.startsWith("http://") }
+        } ?: mavenCentral()
         gradlePluginPortal()
     }
 }
@@ -15,7 +20,9 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        mavenCentral()
+        System.getenv("MAVEN_CENTRAL_MIRROR")?.let { url ->
+            maven(url) { isAllowInsecureProtocol = url.startsWith("http://") }
+        } ?: mavenCentral()
         // LelloDesign is published to the private Fucina registry (LAN/VPN only).
         // The read token comes from FUCINA_MAVEN_TOKEN, or the workstation's
         // ~/.config/fucina/lellodesign-maven-consume.token when the variable is unset.

@@ -1,0 +1,88 @@
+name: Android
+
+# android/scripts/check: debug APK, JVM tests, lint, the instrumentation APK
+# (compiled, not run: that needs a device), the Rust tokenizer's tests and the
+# native libraries' 16 KB alignment.
+on:
+  pull_request:
+    branches: [master]
+    paths: ['android/**', '.forgejo/workflows/android.yml']
+  push:
+    branches: [master]
+    paths: ['android/**', '.forgejo/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: android
+    runs-on: fucina-docker
+    timeout-minutes: 60
+    # The releases repository's Android builder: JDK 21, NDK 27.0.12077973, Rust
+    # 1.96.0 with the Android targets and cargo-ndk 4.1.2.
+    container:
+      image: registry.homelab:5000/release-android-builder@sha256:4def760bba17d5ac86086e2ecda31ae09567e43aab8095f9adda2a545a257d1e
+    steps:
+      # The builder lacks the private CA. Pin the public root already trusted by
+      # our runners, before checkout or any request with credentials.
+      - name: Trust Fucina in Git and Java
+        run: |
+          set -eu
+          cat > /usr/local/share/ca-certificates/fucina-root.crt <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIBozCCAUqgAwIBAgIRAPwt/4d+V7tSNskm2U8xj9QwCgYIKoZIzj0EAwIwMDEu
+          MCwGA1UEAxMlQ2FkZHkgTG9jYWwgQXV0aG9yaXR5IC0gMjAyNiBFQ0MgUm9vdDAe
+          Fw0yNjAyMjMyMTI4MDJaFw0zNjAxMDIyMTI4MDJaMDAxLjAsBgNVBAMTJUNhZGR5
+          IExvY2FsIEF1dGhvcml0eSAtIDIwMjYgRUNDIFJvb3QwWTATBgcqhkjOPQIBBggq
+          hkjOPQMBBwNCAATN73zryuwwnbXwaie0VDMRtcjbbMG0hhKIc1IKirhdHAYW9Yrj
+          V4y5d+GR7eOnJ9qnNKn/gA7YNOevPXFyJkKCo0UwQzAOBgNVHQ8BAf8EBAMCAQYw
+          EgYDVR0TAQH/BAgwBgEB/wIBATAdBgNVHQ4EFgQU+QvjeVnWkLftEB2f8wGqf2WL
+          h8YwCgYIKoZIzj0EAwIDRwAwRAIgdv6g9EK66Q7tOMvN+PRWEqyddpzpez39OzkU
+          IgYcImMCIHNxhzTxxxqSpr4Kvf5K43z29612OdYjdld1z0OySr4z
+          -----END CERTIFICATE-----
+          CERT
+          update-ca-certificates
+          keytool -importcert -noprompt -trustcacerts -alias fucina \
+            -file /usr/local/share/ca-certificates/fucina-root.crt -cacerts -storepass changeit
+      - uses: https://data.forgejo.org/actions/checkout@v6
+        with:
+          persist-credentials: false
+      # The builder has platform 36; its SDK licences are already accepted.
+      - name: Install Android platform 37
+        run: sdkmanager --install 'platforms;android-37.0' > /dev/null
+      - name: Cache Gradle and Cargo downloads
+        uses: https://data.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            /opt/cargo/registry
+          key: android-v1-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml', 'android/**/*.gradle.kts', 'android/tokenizer-native/Cargo.lock') }}
+          restore-keys: |
+            android-v1-${{ runner.os }}-
+      - name: Build, unit tests, lint and instrumentation compilation
+        working-directory: android
+        env:
+          # LelloDesign Compose comes from Fucina's Maven registry.
+          FUCINA_MAVEN_TOKEN: ${{ secrets.FUCINA_MAVEN_TOKEN || github.token }}
+          # Through homelab's Maven cache: Central answers 429 when the runners'
+          # shared IP downloads the same file too often.
+          ROBOLECTRIC_REPO_URL: http://192.168.1.101:8086/maven2
+          MAVEN_CENTRAL_MIRROR: http://192.168.1.101:8086/maven2
+        run: ./scripts/check --max-workers=4
+      - name: Keep reports and the instrumentation APK
+        if: always()
+        uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: android-check-results
+          retention-days: 14
+          path: |
+            android/app/build/reports/
+            android/app/build/test-results/
+            android/app/build/outputs/apk/androidTest/

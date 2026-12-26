@@ -89,7 +89,10 @@ mod tests {
             .args(["--exact", "logging_setup::tests::child", "--nocapture"])
             .env("LOGGING_COMPARISON_CHILD", mode)
             .env("LOGGING_JSON", json.to_string())
-            .env("LOGGING_STDERR", stderr.to_string());
+            .env("LOGGING_STDERR", stderr.to_string())
+            // With one test thread, libtest prints "test <name> ... " in front of
+            // the child's first line. cargo-tarpaulin runs tests that way.
+            .env("RUST_TEST_THREADS", "2");
         if let Some(filter) = filter {
             command.env("RUST_LOG", filter);
         } else {

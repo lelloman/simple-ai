@@ -94,10 +94,11 @@ fun SettingsScreen(
         LelloSettingsSection(stringResource(R.string.settings_downloads)) {
             val rows = listOfNotNull<@Composable () -> Unit>(
                 {
+                    val label = stringResource(R.string.settings_mobile)
                     PanelRow {
-                        RowText(stringResource(R.string.settings_mobile), stringResource(R.string.settings_mobile_hint), Modifier.weight(1f))
+                        RowText(label, stringResource(R.string.settings_mobile_hint), Modifier.weight(1f))
                         Switch(state.allowMeteredDownloads, viewModel::setAllowMeteredDownloads,
-                            modifier = Modifier.semantics { contentDescription = context.getString(R.string.settings_mobile) })
+                            modifier = Modifier.semantics { contentDescription = label })
                     }
                 },
                 state.storage?.let { storage ->

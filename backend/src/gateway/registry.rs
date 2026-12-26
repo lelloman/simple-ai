@@ -131,7 +131,7 @@ impl Drop for CapacityReservation {
         }
         if self
             .active_requests
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 count.checked_sub(1)
             })
             .is_err()
@@ -748,7 +748,7 @@ impl RunnerRegistry {
     }
 
     /// Send a load command only while the runner is still enabled.
-    pub async fn send_load_if_dispatchable(
+    pub(crate) async fn send_load_if_dispatchable(
         &self,
         runner_id: &str,
         generation: u64,
@@ -770,7 +770,7 @@ impl RunnerRegistry {
     /// queue: the loop could not receive before updating status. Once capacity
     /// is reserved, the state is re-checked and the message is sent
     /// synchronously through the permit.
-    pub async fn send_if_dispatchable(
+    pub(crate) async fn send_if_dispatchable(
         &self,
         runner_id: &str,
         generation: u64,

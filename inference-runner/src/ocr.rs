@@ -26,7 +26,7 @@ pub trait OcrProvider: Send + Sync {
 }
 
 /// CLI-backed OCR provider. The configured command is executed with:
-/// --input <path> --filename <name> --options <json path> --output <json path>
+/// `--input <path> --filename <name> --options <json path> --output <json path>`
 pub struct CliOcrProvider {
     config: OcrConfig,
 }
