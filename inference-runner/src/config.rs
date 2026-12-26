@@ -1048,6 +1048,146 @@ impl Config {
     }
 }
 
+/// Process-backed GLiNER provider; CPU by default, CUDA opt-in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ExtractionEngineConfig {
+    pub enabled: bool,
+    pub command: Vec<String>,
+    pub model_id: String,
+    pub revision: String,
+    pub model_path: Option<String>,
+    pub device: String,
+    pub batch_size: u32,
+    pub num_threads: u32,
+    pub startup_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+}
+impl Default for ExtractionEngineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            command: vec![],
+            model_id: "fastino/gliner2.5-multi-v1".into(),
+            revision: "235cf92d6d4318da9bfca0d08975c8fa7250d13b".into(),
+            model_path: None,
+            device: "cpu".into(),
+            batch_size: 4,
+            num_threads: 8,
+            startup_timeout_secs: 600,
+            request_timeout_secs: 180,
+        }
+    }
+}
+
+/// Managed JEV runtime, disabled unless explicitly prepared on the runner.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecisionEngineConfig {
+    pub enabled: bool,
+    /// Compose CLI, e.g. ["docker", "compose"] or ["podman", "compose"].
+    pub compose_command: Vec<String>,
+    pub compose_dir: String,
+    pub base_url: String,
+    pub startup_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub shutdown_timeout_secs: u64,
+}
+impl Default for DecisionEngineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            compose_command: vec!["docker".into(), "compose".into()],
+            compose_dir: String::new(),
+            base_url: "http://127.0.0.1:18040".into(),
+            startup_timeout_secs: 600,
+            request_timeout_secs: 180,
+            shutdown_timeout_secs: 60,
+        }
+    }
+}
+/// Process-backed MADLAD provider with automatic GPU selection.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TranslationEngineConfig {
+    pub enabled: bool,
+    pub command: Vec<String>,
+    pub model_path: Option<String>,
+    pub device: String,
+    pub batch_size: u32,
+    pub num_threads: u32,
+    pub startup_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+}
+impl Default for TranslationEngineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            command: vec![],
+            model_path: None,
+            device: "auto".into(),
+            batch_size: 32,
+            num_threads: 4,
+            startup_timeout_secs: 600,
+            request_timeout_secs: 180,
+        }
+    }
+}
+
+/// Dedicated CUDA Qwen embedding process; model semantics are fixed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextEmbeddingEngineConfig {
+    pub enabled: bool,
+    pub command: Vec<String>,
+    pub model_path: Option<String>,
+    pub batch_size: u32,
+    pub device: String,
+}
+impl Default for TextEmbeddingEngineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            command: vec![],
+            model_path: None,
+            batch_size: 64,
+            device: "cuda".into(),
+        }
+    }
+}
+
+/// Dedicated offline CUDA vLLM site summarizer. Runtime limits are fixed.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SummaryEngineConfig {
+    pub enabled: bool,
+    pub command: Vec<String>,
+    pub model_path: String,
+}
+
+/// Async vLLM chat provider, using a configured local checkpoint.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TagEngineConfig {
+    /// Replaces provider tuning defaults when present (even when empty).
+    pub vllm_args: Option<Vec<String>>,
+    pub enabled: bool,
+    pub command: Vec<String>,
+    pub model_path: String,
+    pub model: String,
+}
+impl Default for TagEngineConfig {
+    fn default() -> Self {
+        Self {
+            vllm_args: None,
+            enabled: false,
+            command: vec![],
+            model_path: String::new(),
+            model: "qwen3-4b-tag-w8a8".into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1413,145 +1553,5 @@ name = "RTX"
         assert!(config.model_routes["qwen3.8-27b"]
             .aliases
             .contains(&"Qwen3.8-27B-Uncensored-Q4_K_M".to_owned()));
-    }
-}
-
-/// Process-backed GLiNER provider; CPU by default, CUDA opt-in.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct ExtractionEngineConfig {
-    pub enabled: bool,
-    pub command: Vec<String>,
-    pub model_id: String,
-    pub revision: String,
-    pub model_path: Option<String>,
-    pub device: String,
-    pub batch_size: u32,
-    pub num_threads: u32,
-    pub startup_timeout_secs: u64,
-    pub request_timeout_secs: u64,
-}
-impl Default for ExtractionEngineConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            command: vec![],
-            model_id: "fastino/gliner2.5-multi-v1".into(),
-            revision: "235cf92d6d4318da9bfca0d08975c8fa7250d13b".into(),
-            model_path: None,
-            device: "cpu".into(),
-            batch_size: 4,
-            num_threads: 8,
-            startup_timeout_secs: 600,
-            request_timeout_secs: 180,
-        }
-    }
-}
-
-/// Managed JEV runtime, disabled unless explicitly prepared on the runner.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct DecisionEngineConfig {
-    pub enabled: bool,
-    /// Compose CLI, e.g. ["docker", "compose"] or ["podman", "compose"].
-    pub compose_command: Vec<String>,
-    pub compose_dir: String,
-    pub base_url: String,
-    pub startup_timeout_secs: u64,
-    pub request_timeout_secs: u64,
-    pub shutdown_timeout_secs: u64,
-}
-impl Default for DecisionEngineConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            compose_command: vec!["docker".into(), "compose".into()],
-            compose_dir: String::new(),
-            base_url: "http://127.0.0.1:18040".into(),
-            startup_timeout_secs: 600,
-            request_timeout_secs: 180,
-            shutdown_timeout_secs: 60,
-        }
-    }
-}
-/// Process-backed MADLAD provider with automatic GPU selection.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct TranslationEngineConfig {
-    pub enabled: bool,
-    pub command: Vec<String>,
-    pub model_path: Option<String>,
-    pub device: String,
-    pub batch_size: u32,
-    pub num_threads: u32,
-    pub startup_timeout_secs: u64,
-    pub request_timeout_secs: u64,
-}
-impl Default for TranslationEngineConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            command: vec![],
-            model_path: None,
-            device: "auto".into(),
-            batch_size: 32,
-            num_threads: 4,
-            startup_timeout_secs: 600,
-            request_timeout_secs: 180,
-        }
-    }
-}
-
-/// Dedicated CUDA Qwen embedding process; model semantics are fixed.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TextEmbeddingEngineConfig {
-    pub enabled: bool,
-    pub command: Vec<String>,
-    pub model_path: Option<String>,
-    pub batch_size: u32,
-    pub device: String,
-}
-impl Default for TextEmbeddingEngineConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            command: vec![],
-            model_path: None,
-            batch_size: 64,
-            device: "cuda".into(),
-        }
-    }
-}
-
-/// Dedicated offline CUDA vLLM site summarizer. Runtime limits are fixed.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SummaryEngineConfig {
-    pub enabled: bool,
-    pub command: Vec<String>,
-    pub model_path: String,
-}
-
-/// Async vLLM chat provider, using a configured local checkpoint.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TagEngineConfig {
-    /// Replaces provider tuning defaults when present (even when empty).
-    pub vllm_args: Option<Vec<String>>,
-    pub enabled: bool,
-    pub command: Vec<String>,
-    pub model_path: String,
-    pub model: String,
-}
-impl Default for TagEngineConfig {
-    fn default() -> Self {
-        Self {
-            vllm_args: None,
-            enabled: false,
-            command: vec![],
-            model_path: String::new(),
-            model: "qwen3-4b-tag-w8a8".into(),
-        }
     }
 }
