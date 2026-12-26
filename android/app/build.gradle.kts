@@ -3,7 +3,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -36,7 +35,7 @@ val cloudLlmEndpoint = localProperties.getProperty("cloud.llm.endpoint", "")
 
 android {
     namespace = "com.lelloman.simpleai"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "27.0.12077973"
 
     defaultConfig {
@@ -99,8 +98,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
     }
 }
 
@@ -124,11 +126,11 @@ val buildTokenizerAndroid = tasks.register<Exec>("buildTokenizerAndroid") {
     workingDir(tokenizerSources)
     inputs.files(fileTree(tokenizerSources) { include("src/**", "Cargo.toml", "Cargo.lock") })
     outputs.dir(tokenizerJni)
-    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    environment("ANDROID_NDK_HOME", androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath)
     environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
     commandLine("cargo", "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-o", tokenizerJni.get().asFile.absolutePath, "build", "--release", "--locked")
 }
-android.sourceSets.getByName("main").jniLibs.srcDir(tokenizerJni)
+android.sourceSets.getByName("main").jniLibs.srcDir(tokenizerJni.get().asFile)
 tasks.configureEach {
     if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildTokenizerAndroid)
 }
@@ -139,6 +141,8 @@ val buildTokenizerHost = tasks.register<Exec>("buildTokenizerHost") {
     commandLine("cargo", "build", "--locked")
 }
 tasks.withType<Test>().configureEach {
+    // CI points Robolectric's own downloads at the homelab Maven cache.
+    System.getenv("ROBOLECTRIC_REPO_URL")?.let { systemProperty("robolectric.dependency.repo.url", it) }
     dependsOn(buildTokenizerHost)
     inputs.file(buildTokenizerHost.map { it.outputs.files.singleFile })
     systemProperty("java.library.path", File(tokenizerSources, "target/debug").absolutePath)

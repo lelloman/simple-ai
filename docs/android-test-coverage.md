@@ -1,8 +1,8 @@
 # Android checks
 
-Run `cd android && ./scripts/check` with JDK 17, Android SDK 36, NDK 27.0.12077973, Rust 1.96.0, cargo-ndk 4.1.2 and Android arm64/armv7 Rust targets installed. `./scripts/check --offline` uses cached Gradle dependencies (Cargo also needs a populated cache).
+Run `cd android && ./scripts/check` with JDK 17, Android SDK 37, NDK 27.0.12077973, Rust 1.96.0, cargo-ndk 4.1.2 and Android arm64/armv7 Rust targets installed. `./scripts/check --offline` uses cached Gradle dependencies (Cargo also needs a populated cache).
 
-The dedicated Android GitHub workflow runs on Android changes in pull requests and pushes to main/master, plus manual dispatch. It builds the debug APK, runs JVM tests and lint, compiles the instrumentation APK, runs Rust tokenizer tests, and verifies every packaged 64-bit native library's ELF/ZIP 16 KB alignment. Test/lint reports and the instrumentation APK are retained even when a check fails. It does not publish an app or use signing/cloud secrets.
+The Fucina workflow `.forgejo/workflows/android.yml` runs on Android changes in pull requests and pushes to master, plus manual dispatch. It builds the debug APK, runs JVM tests and lint, compiles the instrumentation APK, runs Rust tokenizer tests, and verifies every packaged 64-bit native library's ELF/ZIP 16 KB alignment. Test/lint reports and the instrumentation APK are retained even when a check fails. It does not publish an app or use signing/cloud secrets.
 
 Regression coverage includes:
 
@@ -20,5 +20,3 @@ Regression coverage includes:
 | Translation draft/language concurrency and metadata | TranslationSessionTest, KeyedDownloadsTest, LanguageSearchTest, MetadataTest |
 
 Run `./gradlew connectedDebugAndroidTest` on a suitable connected device for instrumentation execution. CI compiles those tests but does not claim to run ARM64 inference on an x86 runner. Parcel tests force the generated AIDL proxy in the target process; independently signed client approval tests still need a second app. A real 16 KB ARM64 device/emulator remains necessary for native runtime acceptance. See the accessibility and 16 KB checklists.
-
-The workflow has been validated through its local check command; a hosted run can only be observed after the branch is pushed. No hosted CI result is claimed for unpushed commits.

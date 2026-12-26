@@ -3,6 +3,7 @@ package com.lelloman.simpleai.ui
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import com.lelloman.lellodesign.LelloDialog
@@ -15,6 +16,7 @@ import com.lelloman.simpleai.R
 @Composable
 fun AboutScreen(@Suppress("UNUSED_PARAMETER") onBack: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val uri = LocalUriHandler.current
     var help by remember { mutableStateOf(false) }
     var licenses by remember { mutableStateOf(false) }
@@ -28,7 +30,7 @@ fun AboutScreen(@Suppress("UNUSED_PARAMETER") onBack: () -> Unit) {
             NavigationRow(stringResource(R.string.ui_copy_support_diagnostics), stringResource(R.string.about_diagnostics_hint), {
                 context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(
                     android.content.ClipData.newPlainText("SimpleAI diagnostics", supportDiagnostics()))
-                android.widget.Toast.makeText(context, context.getString(R.string.ui_diagnostics_copied), android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, resources.getString(R.string.ui_diagnostics_copied), android.widget.Toast.LENGTH_SHORT).show()
             }, trailingIcon = R.drawable.ic_copy)
         },
         { NavigationRow(stringResource(R.string.ui_model_and_library_licenses), null, { licenses = true }, trailingIcon = R.drawable.ic_license) },

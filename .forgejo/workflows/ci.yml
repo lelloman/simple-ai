@@ -1,0 +1,107 @@
+name: CI
+
+# Formatting, Clippy, docs, tests and backend coverage for the Rust workspace.
+# The Android app has its own workflow, android.yml.
+#
+# Not run here: tests/test_{auth,model_routing,workload_routing,wol,speculative_wake_priority}.py
+# and scripts/check-*-live.py need the deployed gateway, its runners (GPU, large
+# models) and a user token; run those by hand (tests/README.md).
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "4"
+  CARGO_INCREMENTAL: "0"
+  # The workspace is a tmpfs inside the job's memory limit: leave debug info out.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  rust:
+    name: rust
+    runs-on: fucina-docker
+    timeout-minutes: 60
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Identify Rust compiler
+        id: rust-cache
+        run: echo "version=$(rustc -Vv | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and target
+        uses: https://data.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/
+          key: cargo-v1-${{ runner.os }}-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-v1-${{ runner.os }}-${{ steps.rust-cache.outputs.version }}-
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --all-features --locked
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --all-features --no-deps --locked
+
+  coverage:
+    name: backend coverage
+    runs-on: fucina-docker
+    timeout-minutes: 60
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools
+      - name: Identify Rust compiler
+        id: rust-cache
+        run: echo "version=$(rustc -Vv | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Cache tarpaulin and Cargo downloads
+        uses: https://data.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tarpaulin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: coverage-v1-${{ runner.os }}-tarpaulin-0.39.0-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            coverage-v1-${{ runner.os }}-tarpaulin-0.39.0-${{ steps.rust-cache.outputs.version }}-
+      - name: Install tarpaulin
+        run: test -x ~/.cargo/bin/cargo-tarpaulin || cargo install cargo-tarpaulin --locked --version 0.39.0
+      # Reported, not gated: the old GitHub job asked for 80 %, but it never ran and
+      # the backend measures 67.6 % (2026-12-26). .github/workflows/tests.yml stays,
+      # with that threshold, until a gate is decided.
+      # The LLVM engine: job containers may not ptrace, tarpaulin's default.
+      - name: Coverage
+        working-directory: backend
+        run: cargo tarpaulin --engine llvm --all-features --locked --out Lcov --output-dir ../target/coverage
+      - name: Keep the coverage report
+        if: always()
+        uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: backend-coverage
+          path: target/coverage/lcov.info
+          retention-days: 14

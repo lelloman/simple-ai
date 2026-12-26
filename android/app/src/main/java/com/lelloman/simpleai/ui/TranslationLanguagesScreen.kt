@@ -58,7 +58,7 @@ fun TranslationLanguagesScreen(
     viewModel: CapabilitiesViewModel = viewModel(),
     onBack: () -> Unit
 ) {
-    val strings = androidx.compose.ui.platform.LocalContext.current
+    val strings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.state.collectAsState()
     val downloadedLanguages = state.downloadedLanguages
     val downloadingLanguages = state.downloadingLanguages
@@ -153,7 +153,7 @@ private fun LanguageRow(
     language: LanguageInfo,
     onAction: () -> Unit
 ) {
-    val strings = androidx.compose.ui.platform.LocalContext.current
+    val strings = androidx.compose.ui.platform.LocalResources.current
     val palette = LocalLelloPalette.current
     val nativeName = nativeLanguageName(language.code)
     val details = listOfNotNull(

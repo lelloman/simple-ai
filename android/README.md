@@ -28,7 +28,7 @@ Install JDK 17, Android SDK command-line tools, Rust 1.96.0 and Python 3. Put SD
 
 ```bash
 cd simple-ai/android
-sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973'
+sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;27.0.12077973'
 rustup toolchain install 1.96.0 --profile minimal
 rustup target add --toolchain 1.96.0 aarch64-linux-android armv7-linux-androideabi
 cargo +1.96.0 install cargo-ndk --version 4.1.2 --locked
