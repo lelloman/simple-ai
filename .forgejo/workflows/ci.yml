@@ -97,15 +97,14 @@ jobs:
       # The tests commit to SQLite a lot; /workspace is a tmpfs, the runners' disk is shared.
       - name: Keep the tests' databases in memory
         run: mkdir -p /workspace/tmp && echo "TMPDIR=/workspace/tmp" >> "$GITHUB_ENV"
-      # Reported, not gated: the old GitHub job asked for 80 %, but it never ran and
-      # the backend measures about 66 % (2026-12-26). .github/workflows/tests.yml stays,
-      # with that threshold, until a gate is decided.
+      # The minimum only stops coverage from dropping: the backend measured 65.5 % on
+      # 2026-12-26. Raise it as coverage grows.
       # The LLVM engine: job containers may not ptrace, tarpaulin's default.
       # Its time limit is for a whole test binary, which it runs on one thread; the
       # default of 60 s is too short on a busy runner.
       - name: Coverage
         working-directory: backend
-        run: cargo tarpaulin --engine llvm --all-features --locked --timeout 600 --out Lcov --output-dir ../target/coverage
+        run: cargo tarpaulin --engine llvm --all-features --locked --timeout 600 --fail-under 65 --out Lcov --output-dir ../target/coverage
       - name: Keep the coverage report
         if: always()
         uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
