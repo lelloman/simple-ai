@@ -409,6 +409,7 @@ impl GatewayClient {
             .resolve_engine_for_model(local_id)
             .await
         {
+            let engine_model = engine.serving_model(&engine_model).await;
             if engine.unload_model(&engine_model).await.is_ok() {
                 tracing::info!(
                     "Unloaded model {} (local: {}) from {}",

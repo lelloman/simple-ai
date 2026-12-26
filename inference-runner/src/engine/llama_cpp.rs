@@ -1451,6 +1451,15 @@ impl InferenceEngine for LlamaCppEngine {
                 models_loaded.push(model_id.clone());
             }
         }
+        // A loaded stand-in also answers for the model it stands in for.
+        for i in 0..models_loaded.len() {
+            let stood_in = self
+                .model_config(&models_loaded[i])
+                .and_then(|config| config.stands_in_for.clone());
+            if let Some(id) = stood_in.filter(|id| !models_loaded.contains(id)) {
+                models_loaded.push(id);
+            }
+        }
 
         Ok(EngineHealth {
             is_healthy: true,
@@ -1498,6 +1507,24 @@ impl InferenceEngine for LlamaCppEngine {
     async fn get_model(&self, model_id: &str) -> Result<Option<ModelInfo>> {
         let models = self.list_models().await?;
         Ok(models.into_iter().find(|m| m.id == model_id))
+    }
+
+    async fn serving_model(&self, model_id: &str) -> String {
+        for (loaded, instance) in self.servers.read().await.iter() {
+            let stands_in = self
+                .model_config(loaded)
+                .and_then(|config| config.stands_in_for.as_deref())
+                .is_some_and(|id| id.eq_ignore_ascii_case(model_id));
+            if stands_in
+                && matches!(
+                    instance.state().await,
+                    ServerState::Ready | ServerState::Starting
+                )
+            {
+                return loaded.clone();
+            }
+        }
+        model_id.to_string()
     }
 
     async fn load_model(&self, model_id: &str) -> Result<()> {
@@ -2304,6 +2331,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_loaded_stand_in_answers_for_the_other_model_until_it_stops() {
+        let mut config = test_config();
+        let dir = tempfile::tempdir().unwrap();
+        config.model_dir = dir.path().to_string_lossy().into_owned();
+        config.server_binary = "llama-server".into();
+        config.models.insert(
+            "variant".into(),
+            LlamaCppModelConfig {
+                stands_in_for: Some("Main".into()),
+                ..Default::default()
+            },
+        );
+        let engine = LlamaCppEngine::new(config);
+        assert_eq!(engine.serving_model("Main").await, "Main");
+
+        let child = Command::new("true").spawn().unwrap();
+        let instance = Arc::new(ServerInstance::new("variant".into(), 12345, 4.0, child));
+        instance.set_state(ServerState::Ready).await;
+        engine
+            .servers
+            .write()
+            .await
+            .insert("variant".into(), instance.clone());
+        assert_eq!(engine.serving_model("Main").await, "variant");
+        assert_eq!(engine.serving_model("variant").await, "variant");
+        assert_eq!(engine.serving_model("other").await, "other");
+        assert_eq!(
+            engine.health_check().await.unwrap().models_loaded,
+            ["variant", "Main"]
+        );
+
+        // A crashed stand-in is not brought back by a request for the main model.
+        instance.set_state(ServerState::Unhealthy).await;
+        assert_eq!(engine.serving_model("Main").await, "Main");
+        assert!(engine
+            .health_check()
+            .await
+            .unwrap()
+            .models_loaded
+            .is_empty());
+    }
+
+    #[tokio::test]
     async fn test_stale_same_model_is_removed_before_capacity_check() {
         let mut config = test_config();
         config.max_servers = 1;
@@ -2509,6 +2579,7 @@ mod tests {
     fn test_model_profile_builds_llama_server_arguments() {
         let profile = LlamaCppModelConfig {
             decisions: false,
+            stands_in_for: None,
             context_size: None,
             reasoning: Some(LlamaCppReasoningConfig::Controls(
                 LlamaCppReasoningControls {

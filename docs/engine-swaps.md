@@ -223,3 +223,26 @@ versus `provider_ms` and domains.tagging throughput remain unverified here.
 Audit disk latency can still increase individual caller completion time; this
 change prevents those waits from stopping unrelated network progress. Other
 administrative database paths are outside this ticket's scope.
+
+## Stand-in models
+
+A llama.cpp model can stand in for another one of the same engine:
+
+```toml
+[engines.llama_cpp.models."qwen4-35b-a3b-uncensored-iq4_xs"]
+stands_in_for = "Qwen4-35B-A3B-UD-IQ4_XS"
+```
+
+- Only a request naming the uncensored ID loads it. From then on it also answers
+  requests for the regular model and its aliases (`code:fast`), and the runner
+  reports both IDs as loaded. These requests are not a swap.
+- That lasts until it is unloaded: another engine or model taking the GPU, an
+  admin unload of either ID, or a crash. The next regular request loads the
+  regular model.
+- `class:fast` gets it only when the gateway picks this runner; halo1 serves its
+  own regular Qwen4.
+- `/v1/decisions` always uses the exact model it asks for, so a decision for the
+  regular model unloads the stand-in.
+
+The DeepSeek pair has the same rule through its `variants`
+([deploy/deepseek-pair](../deploy/deepseek-pair/README.md)).

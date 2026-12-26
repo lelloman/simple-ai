@@ -61,7 +61,8 @@ async fn decide(
     let work = state.engine_registry.drain.track_existing();
     tokio::spawn(async move {
         let (_queue, _slot, _work) = (queue, slot, work);
-        let lease = state.engine_registry.acquire_model(&resolved).await?;
+        // Decisions are only checked on the model asked for, not a stand-in.
+        let lease = state.engine_registry.acquire_exact_model(&resolved).await?;
         let mut response = lease.engine.decide(&lease.engine_model, &request).await?;
         response.model = requested;
         response.timing.queue_ms = queue_ms;

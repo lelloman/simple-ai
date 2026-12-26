@@ -113,6 +113,12 @@ pub trait InferenceEngine: Send + Sync {
     /// Get detailed info about a specific model.
     async fn get_model(&self, model_id: &str) -> Result<Option<ModelInfo>>;
 
+    /// The model that answers requests for `model_id` right now: itself, or a
+    /// loaded model standing in for it.
+    async fn serving_model(&self, model_id: &str) -> String {
+        model_id.to_string()
+    }
+
     /// Load a model into memory for inference (Phase 2).
     ///
     /// Some engines (like Ollama) load models lazily on first request,
