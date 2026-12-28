@@ -267,5 +267,13 @@ passages of 1,500 characters (about 430 tokens), without the gateway:
 | Halo2's card, provider with PyTorch ROCm | 24.5 | 0.999996 |
 | Halo2's card, vLLM | 42 (51.5 at 1,220 characters) | 0.999998 |
 
-Not verified yet: a start while another engine loads on the card (it failed once without
-`--kv-cache-memory-bytes`), and how much the two slow each other down.
+With the overlay's settings, on halo2 (2026-12-28): ready in 55 s, 4 GB of the card, all given back
+when stopped. A question takes 13 ms, and 0.45 s (0.63 at most) while batches of 128 passages keep
+the card busy; with steps of 8,192 tokens instead of 4,096 it is twice that, at the same speed.
+
+The container has a network of its own, with `{port}` published on 127.0.0.1. On the host's network
+vLLM's internal ports were open on every address, the public IPv6 one too. The memory is fixed with
+`--kv-cache-memory-bytes`: measured at start, what DeepSeek took meanwhile counted as vLLM's own and
+it gave up ("No available memory for the cache blocks").
+
+Not verified yet: running beside DeepSeek, and how much the two slow each other down.

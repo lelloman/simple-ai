@@ -1157,7 +1157,8 @@ pub enum TextEmbeddingServer {
     /// scripts/simple_ai_embedding_provider.py.
     #[default]
     Provider,
-    /// A command ending in `vllm serve`, possibly in a container.
+    /// A command ending in `vllm serve`. In a container with a network of its own, `{port}` in
+    /// it is the port to publish on 127.0.0.1.
     Vllm,
 }
 impl Default for TextEmbeddingEngineConfig {

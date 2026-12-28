@@ -180,7 +180,12 @@ impl InferenceEngine for TextEmbeddingEngine {
             .port();
         drop(listener);
         let mut command = Command::new(&self.config.command[0]);
-        command.args(&self.config.command[1..]);
+        let arguments = &self.config.command[1..];
+        command.args(
+            arguments
+                .iter()
+                .map(|a| a.replace("{port}", &port.to_string())),
+        );
         if self.config.server == TextEmbeddingServer::Vllm {
             // Checked by new(). vLLM wants the model first.
             let path = self.config.model_path.as_deref().unwrap_or_default();
@@ -189,7 +194,10 @@ impl InferenceEngine for TextEmbeddingEngine {
             command.args(["--runner", "pooling", "--dtype", "float16"]);
             command.args(["--max-model-len", &(MAX_TOKENS * 2).to_string()]);
             command.args(["--scheduling-policy", "priority"]);
-            command.args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+            // vLLM opens other ports too, on every address: a container keeps them in.
+            let published = arguments.iter().any(|a| a.contains("{port}"));
+            let host = if published { "0.0.0.0" } else { "127.0.0.1" };
+            command.args(["--host", host, "--port", &port.to_string()]);
             let child = super::provider::start(
                 &mut command,
                 &self.client,
@@ -464,6 +472,7 @@ mod tests {
                     "{}/../tests/fixtures/embedding-provider.py",
                     env!("CARGO_MANIFEST_DIR")
                 ),
+                "--published={port}".into(),
                 "--stopped-file".into(),
                 stopped.display().to_string(),
                 "serve".into(),

@@ -10,11 +10,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, required=True)
 parser.add_argument("--runner")
+parser.add_argument("--published", type=int)
+parser.add_argument("--host")
 parser.add_argument("--stopped-file", type=pathlib.Path)
 args, _ = parser.parse_known_args()
 if args.runner == "pooling":
     # vLLM refuses anything between "serve" and the model.
     assert not sys.argv[sys.argv.index("serve") + 1].startswith("-")
+    assert args.published == args.port and args.host == "0.0.0.0"
 if args.stopped_file:
     def stop(*_):
         args.stopped_file.touch()
