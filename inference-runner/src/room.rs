@@ -21,6 +21,8 @@ use tokio::time::Instant;
 /// How often what is held is repeated, and how long Dinonoma believes it.
 pub const REPEAT: Duration = Duration::from_secs(15);
 const TTL_SECS: u32 = 60;
+/// An engine that cannot say what it has loaded is believed to have it this long.
+const UNSURE: Duration = Duration::from_secs(300);
 /// Between two questions whether the room is free yet.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// Failed calls in a row before a load goes ahead without Dinonoma.
@@ -79,6 +81,8 @@ impl Room {
 struct State {
     /// Found loaded at the last look. The key names memory that models take turns in.
     loaded: HashMap<String, Room>,
+    /// When an engine last confirmed that.
+    seen: HashMap<String, Instant>,
     /// Loads under way.
     loading: HashMap<u64, (String, Room)>,
     /// Room a load has waited for, whether or not it got it: no need to ask again.
@@ -208,6 +212,7 @@ impl Rooms {
             let mut state = self.state.lock().unwrap();
             state.loaded = loaded;
             let all = state.all();
+            state.seen.retain(|key, _| all.contains_key(key));
             // Room given back must be asked for again.
             state.settled.retain(|key, _| all.contains_key(key));
             for (key, settled) in &mut state.settled {
@@ -219,6 +224,19 @@ impl Rooms {
         if let Err(error) = self.declare().await {
             tracing::debug!(%error, "Dinonoma does not answer");
         }
+    }
+
+    /// An engine says that this is loaded.
+    pub fn saw(&self, key: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.seen.insert(key.to_owned(), Instant::now());
+    }
+
+    /// Whether an engine said so a short while ago. One that crashed or was stopped by
+    /// someone else also looks as if it could not answer.
+    pub fn seen_lately(&self, key: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.seen.get(key).is_some_and(|at| at.elapsed() < UNSURE)
     }
 
     /// What was found last, by key: for when an engine cannot say.

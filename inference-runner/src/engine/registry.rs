@@ -821,7 +821,18 @@ impl EngineRegistry {
     async fn held_rooms(&self, rooms: &Rooms) -> HashMap<String, Room> {
         let resources = self.engine_resources.read().await.clone();
         let co_resident = self.co_resident_models.read().await.clone();
-        let last = rooms.last();
+        // Requests under way: their model is there, however busy its engine.
+        let mut busy = std::collections::HashSet::new();
+        for (group, gate) in self.resource_gates.read().await.iter() {
+            if gate.lock.try_write().is_err() {
+                busy.insert(group.clone());
+            }
+        }
+        // What an engine may still have if it cannot say.
+        let mut last = rooms.last();
+        last.retain(|key, _| {
+            busy.contains(key.split('\0').next().unwrap_or(key)) || rooms.seen_lately(key)
+        });
         let looks = self.all().await.into_iter().map(|engine| {
             let (resources, co_resident, last) = (&resources, &co_resident, &last);
             async move {
@@ -835,6 +846,7 @@ impl EngineRegistry {
                 match look.await {
                     Ok(Ok(health)) if health.is_healthy || !health.models_loaded.is_empty() => {
                         for model in health.models_loaded {
+                            rooms.saw(&key(&model));
                             found.push((key(&model), rooms.of_model(&model)));
                         }
                     }
@@ -1090,6 +1102,7 @@ mod tests {
     struct FakeEngine {
         kind: &'static str,
         loaded: std::sync::atomic::AtomicBool,
+        broken: std::sync::atomic::AtomicBool,
         events: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
@@ -1100,7 +1113,7 @@ mod tests {
         }
         async fn health_check(&self) -> crate::error::Result<super::super::EngineHealth> {
             Ok(super::super::EngineHealth {
-                is_healthy: true,
+                is_healthy: !self.broken.load(std::sync::atomic::Ordering::SeqCst),
                 version: None,
                 models_loaded: if self.loaded.load(std::sync::atomic::Ordering::SeqCst) {
                     vec![self.kind.into()]
@@ -1181,6 +1194,7 @@ mod tests {
                 .register(Arc::new(FakeEngine {
                     kind,
                     loaded: std::sync::atomic::AtomicBool::new(false),
+                    broken: false.into(),
                     events: events.clone(),
                 }))
                 .await;
@@ -1223,6 +1237,37 @@ mod tests {
         dinonoma.ready.store(true, SeqCst);
         load.await.unwrap().unwrap();
         assert_eq!(*events.lock().unwrap(), ["load code"]);
+    }
+
+    /// Says it is broken once its model is gone, as Halogen's does when something else
+    /// stops the unit.
+    #[tokio::test(start_paused = true)]
+    async fn a_model_that_vanished_does_not_hold_room_forever() {
+        use crate::room::tests::rooms;
+        use std::sync::atomic::Ordering::SeqCst;
+        let (registry, _) = fake_registry().await;
+        let engine = Arc::new(FakeEngine {
+            kind: "code",
+            loaded: true.into(),
+            broken: false.into(),
+            events: Default::default(),
+        });
+        registry.register(engine.clone()).await;
+        let rooms = rooms("http://127.0.0.1:1", 1);
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        engine.loaded.store(false, SeqCst);
+        engine.broken.store(true, SeqCst);
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        assert_eq!(rooms.last().len(), 1);
+        // A request under way keeps it, however long.
+        let gate = registry.resource_gates.read().await["gpu"].clone();
+        let request = gate.lock.clone().read_owned().await;
+        tokio::time::advance(Duration::from_secs(400)).await;
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        assert_eq!(rooms.last().len(), 1);
+        drop(request);
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        assert!(rooms.last().is_empty());
     }
 
     #[tokio::test]
@@ -1377,6 +1422,7 @@ mod tests {
             .register(Arc::new(FakeEngine {
                 kind: "third",
                 loaded: std::sync::atomic::AtomicBool::new(false),
+                broken: false.into(),
                 events: events.clone(),
             }))
             .await;
