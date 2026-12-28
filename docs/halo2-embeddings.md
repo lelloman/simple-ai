@@ -283,3 +283,11 @@ meanwhile were all served.
 Beside DeepSeek (2026-12-28, 11 GiB of halo2 left free by both): it starts in 67 s, and a question
 takes 18 ms while DeepSeek is idle. With batches of 128 passages at the same time, DeepSeek writes
 20 tokens/s instead of 32, passages go at 22 a second, and a question takes 0.5 s, 6.7 at most.
+
+On halo1 too since 2026-12-28, where it unloads after 30 idle minutes, for the agent VMs and CI.
+Through the gateway from penso1, five requests of 128 passages at a time and questions meanwhile,
+with the RTX also on: 123 passages/s, a question in 0.47 s, 0.70 at most, none refused.
+
+A machine that is starting the model takes only the request that started it and answers 503 to the
+others, and meanwhile the gateway keeps choosing it once the warm ones are full: 27 of 30 bulk
+requests were refused in that minute. Bulk clients send one request first and retry after a 503.
