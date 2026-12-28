@@ -276,4 +276,8 @@ vLLM's internal ports were open on every address, the public IPv6 one too. The m
 `--kv-cache-memory-bytes`: measured at start, what DeepSeek took meanwhile counted as vLLM's own and
 it gave up ("No available memory for the cache blocks").
 
+Installed on halo2 on 2026-12-28; the CPU setup is kept there as `config.toml.before-vllm-embeddings-20261228`
+and the runner of the same suffix. Through the gateway, two bulk requests at a time and questions
+meanwhile were all served.
+
 Not verified yet: running beside DeepSeek, and how much the two slow each other down.
