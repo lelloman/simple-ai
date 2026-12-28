@@ -142,6 +142,7 @@ llama_cpp = "gpu:0"
 # so unload after 30 minutes without a request. The unload never cuts a
 # request short: it waits until nothing is in flight or queued.
 [engine_idle_unload_secs]
+text_embeddings = 1800 # with deploy/pytorch-embeddings: the memory goes back to the agent VMs and CI
 llama_cpp = 1800
 decisions = 1800
 halogen = 1800
@@ -188,6 +189,7 @@ machine = "strix-halo-01"
 
 # Measured 2026-12-28: 23.3 GiB on the GPU and 12 in the process, with 131k context.
 [dinonoma.model_mib]
+"Qwen/Qwen3-Embedding-0.6B" = 7168 # vLLM, 2 GiB of cache (deploy/pytorch-embeddings)
 "Qwen4-35B-A3B-Q4_K_M" = 38912
 
 # DeepSeek's half, while halo2 has the GPU reserved: about 107 GiB of GPU memory.
