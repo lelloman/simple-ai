@@ -161,6 +161,12 @@ impl InferenceEngine for TextEmbeddingEngine {
     }
     async fn load_model(&self, id: &str) -> Result<()> {
         self.check_model(id)?;
+        // Asked before every request: the write lock would wait for those being served.
+        if let Some(s) = self.server.read().await.as_ref() {
+            if matches!(s.process.lock().await.child.try_wait(), Ok(None)) {
+                return Ok(());
+            }
+        }
         let mut guard = self.server.write().await;
         if let Some(s) = guard.as_ref() {
             if matches!(s.process.lock().await.child.try_wait(), Ok(None)) {
@@ -513,6 +519,11 @@ mod tests {
         });
         // Answered while the other is still being served; the fixture checks the fields of vLLM.
         let texts = ["a".to_string(), "b".to_string()];
+        // As the registry does before every request.
+        tokio::time::timeout(Duration::from_secs(5), engine.load_model(id))
+            .await
+            .expect("must not wait for the request being served")
+            .unwrap();
         assert_eq!(engine.embed(id, &texts).await.unwrap().len(), 2);
         assert!(!held.is_finished());
         let port = engine.server.read().await.as_ref().unwrap().port;
