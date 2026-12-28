@@ -44,6 +44,16 @@ pub struct RoomConfig {
     pub reserved_mib: HashMap<String, u64>,
 }
 
+impl RoomConfig {
+    /// The config loader lowercases map keys; model names keep their casing.
+    pub fn size(&self, model: &str) -> Option<u64> {
+        self.model_mib
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(model))
+            .map(|(_, mib)| *mib)
+    }
+}
+
 fn two_minutes() -> u64 {
     120
 }
@@ -132,7 +142,7 @@ impl Rooms {
     pub fn of_model(&self, model: &str) -> Room {
         Room {
             model: model.to_owned(),
-            memory_mib: self.config.model_mib.get(model).copied(),
+            memory_mib: self.config.size(model),
         }
     }
 
@@ -159,6 +169,9 @@ impl Rooms {
         };
         if settled {
             return loading;
+        }
+        if room.memory_mib.is_none() {
+            tracing::warn!(model = %room.model, "No size in [dinonoma]; asking for the whole machine");
         }
         let started = Instant::now();
         let mut failed = 0;

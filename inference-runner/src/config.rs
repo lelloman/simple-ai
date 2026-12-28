@@ -1272,6 +1272,11 @@ mod tests {
         assert!(halo1.reservations.is_some());
         assert_eq!(halo1.engine_resources["llama_cpp"], "gpu:0");
         assert_eq!(halo1.engine_idle_unload_secs["llama_cpp"], 1800);
+        // Sizes are found whatever the loader did to the names.
+        let shared = halo1.dinonoma.unwrap();
+        assert_eq!(shared.size("Qwen4-35B-A3B-Q4_K_M"), Some(38912));
+        assert_eq!(shared.size("another"), None);
+        assert_eq!(shared.reserved_mib["gpu:0"], 114688);
     }
 
     #[test]
