@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::InferenceEngine;
 use crate::config::ModelRouteConfig;
+use crate::room::{self, Room, Rooms};
 
 /// Registry of all available inference engines.
 ///
@@ -31,6 +32,8 @@ pub struct EngineRegistry {
     last_used: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// Per engine type: unload after this long without a lease.
     idle_unload: StdRwLock<HashMap<String, Duration>>,
+    /// Asks for memory where models share the machine with other work.
+    rooms: std::sync::OnceLock<Arc<Rooms>>,
 }
 
 /// Marks its engine as used when the lease starts and again when it ends.
@@ -284,6 +287,7 @@ impl EngineRegistry {
             status_changed: tokio::sync::Notify::new(),
             last_used: Default::default(),
             idle_unload: Default::default(),
+            rooms: Default::default(),
         }
     }
 
@@ -509,6 +513,13 @@ impl EngineRegistry {
         let engines = self.all().await;
         let owned_target = target.clone();
         let owned_model = engine_model.clone();
+        let rooms = self.rooms.get().cloned();
+        let room_key = room_key(
+            group.as_deref(),
+            &target_type,
+            &engine_model,
+            co_resident_models.contains_key(&target_type),
+        );
         let request_id = request_id.to_owned();
         // Queue in the caller's future, not in a detached task. Cancellation
         // before ownership is granted must never start an engine.
@@ -600,11 +611,19 @@ impl EngineRegistry {
             let _work = work;
             let target = owned_target;
             let engine_model = owned_model;
+            // Called with whatever the model replaces already stopped.
+            let load = || async {
+                let _room = match &rooms {
+                    Some(r) => Some(r.wait(room_key.clone(), r.of_model(&engine_model)).await),
+                    None => None,
+                };
+                target.load_model(&engine_model).await
+            };
             let guard = match access {
                 Some(access) => match access {
                     ResourceAccess::Shared(guard) => {
                         tracing::info!(%request_id, model = %engine_model, engine = %target_type, "Request triggering model load/revalidation");
-                        target.load_model(&engine_model).await.inspect_err(|error| {
+                        load().await.inspect_err(|error| {
                             tracing::error!(%request_id, model = %engine_model, engine = %target_type, %error, "Model load failed");
                         })?;
                         Some(guard)
@@ -650,7 +669,7 @@ impl EngineRegistry {
                             }
                         }
                         tracing::info!(%request_id, model = %engine_model, engine = %target_type, "Request triggering model load/revalidation");
-                        target.load_model(&engine_model).await.inspect_err(|error| {
+                        load().await.inspect_err(|error| {
                             tracing::error!(%request_id, model = %engine_model, engine = %target_type, %error, "Model load failed");
                         })?;
                         tracing::info!(%request_id, model = %engine_model, engine = %target_type,
@@ -661,7 +680,7 @@ impl EngineRegistry {
                 },
                 None => {
                     tracing::info!(%request_id, model = %engine_model, engine = %target_type, "Request triggering model load/revalidation");
-                    target.load_model(&engine_model).await.inspect_err(|error| {
+                    load().await.inspect_err(|error| {
                             tracing::error!(%request_id, model = %engine_model, engine = %target_type, %error, "Model load failed");
                         })?;
                     None
@@ -782,6 +801,70 @@ impl EngineRegistry {
         stopped
     }
 
+    /// Ask for memory before every load from now on, and keep saying what is held.
+    pub fn share_memory(self: &Arc<Self>, rooms: Arc<Rooms>) {
+        let _ = self.rooms.set(rooms.clone());
+        let this = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(registry) = this.upgrade() else {
+                    return;
+                };
+                rooms.found(registry.held_rooms(&rooms).await).await;
+                drop(registry);
+                tokio::time::sleep(room::REPEAT).await;
+            }
+        });
+    }
+
+    /// The memory held now, by what takes turns in it.
+    async fn held_rooms(&self, rooms: &Rooms) -> HashMap<String, Room> {
+        let resources = self.engine_resources.read().await.clone();
+        let co_resident = self.co_resident_models.read().await.clone();
+        let last = rooms.last();
+        let looks = self.all().await.into_iter().map(|engine| {
+            let (resources, co_resident, last) = (&resources, &co_resident, &last);
+            async move {
+                let kind = engine.engine_type();
+                let key = |model: &str| {
+                    let group = resources.get(kind).map(String::as_str);
+                    room_key(group, kind, model, co_resident.contains_key(kind))
+                };
+                let look = tokio::time::timeout(Duration::from_secs(5), engine.health_check());
+                let mut found = vec![];
+                match look.await {
+                    Ok(Ok(health)) if health.is_healthy || !health.models_loaded.is_empty() => {
+                        for model in health.models_loaded {
+                            found.push((key(&model), rooms.of_model(&model)));
+                        }
+                    }
+                    // Too busy to say, or broken: what it had may still be there.
+                    _ => {
+                        for (k, room) in last {
+                            if *k == key(&room.model)
+                                && matches!(engine.get_model(&room.model).await, Ok(Some(_)))
+                            {
+                                found.push((k.clone(), room.clone()));
+                            }
+                        }
+                    }
+                }
+                found
+            }
+        });
+        let mut all = HashMap::new();
+        for (key, room) in futures_util::future::join_all(looks).await.concat() {
+            room::add(&mut all, key, room);
+        }
+        for group in self.reserved_groups() {
+            if let Some(holder) = self.reservation_holder(&group) {
+                let room = rooms.of_holder(&group, &holder);
+                room::add(&mut all, group, room);
+            }
+        }
+        all
+    }
+
     /// Holder of a live reservation of `group`, granted or still waiting.
     pub fn reservation_holder(&self, group: &str) -> Option<String> {
         let reservations = self.reservations.lock().unwrap();
@@ -886,6 +969,11 @@ impl EngineRegistry {
                     return Err(error);
                 }
             }
+            // The peer loads as soon as it is told, so the room must be there.
+            let _room = match this.rooms.get() {
+                Some(r) => Some(r.wait(group.clone(), r.of_holder(&group, &holder)).await),
+                None => None,
+            };
             gate.set_owner(format!("reserved\0{holder}"));
             let mut reservations = this.reservations.lock().unwrap();
             match reservations.get_mut(&group) {
@@ -976,6 +1064,16 @@ impl EngineRegistry {
     pub async fn first(&self) -> Option<Arc<dyn InferenceEngine>> {
         let engines = self.engines.read().await;
         engines.values().next().cloned()
+    }
+}
+
+/// Names the memory a model uses. Models of one group replace each other in it, unless
+/// they are co-resident; without a group each has its own.
+fn room_key(group: Option<&str>, engine: &str, model: &str, co_resident: bool) -> String {
+    match group {
+        Some(group) if co_resident => format!("{group}\0{engine}"),
+        Some(group) => group.to_owned(),
+        None => format!("{engine}\0{model}"),
     }
 }
 
@@ -1094,6 +1192,62 @@ mod tests {
             ]))
             .await;
         (registry, events)
+    }
+
+    #[tokio::test]
+    async fn a_load_waits_for_room_after_the_old_model_is_gone() {
+        use crate::room::tests::{fake, rooms};
+        use std::sync::atomic::Ordering::SeqCst;
+        let (registry, events) = fake_registry().await;
+        let (dinonoma, url) = fake().await;
+        dinonoma.ready.store(true, SeqCst);
+        let rooms = rooms(&url, 60);
+        registry.share_memory(rooms.clone());
+        drop(registry.acquire_model("tag").await.unwrap());
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        let last = || dinonoma.told.lock().unwrap().last().unwrap().to_string();
+        assert!(last().contains("tag"), "{}", last());
+
+        // The room it has is unlimited, as "tag" has no known size: forget it first.
+        drop(registry.acquire_model("tag").await.unwrap());
+        registry.get("tag").await.unwrap().quiesce().await.unwrap();
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        assert_eq!(last(), "[]");
+        dinonoma.ready.store(false, SeqCst);
+        events.lock().unwrap().clear();
+        let r = registry.clone();
+        let load = tokio::spawn(async move { r.acquire_model("code").await.map(drop) });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(events.lock().unwrap().is_empty());
+        assert!(last().contains("code"), "{}", last());
+        dinonoma.ready.store(true, SeqCst);
+        load.await.unwrap().unwrap();
+        assert_eq!(*events.lock().unwrap(), ["load code"]);
+    }
+
+    #[tokio::test]
+    async fn a_peers_reservation_holds_room() {
+        use crate::room::tests::{fake, rooms};
+        let (registry, _) = fake_registry().await;
+        let (dinonoma, url) = fake().await;
+        dinonoma
+            .ready
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let rooms = rooms(&url, 60);
+        registry.share_memory(rooms.clone());
+        let ttl = Duration::from_secs(60);
+        registry.reserve_resource("gpu", "pair", ttl).await.unwrap();
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        assert_eq!(
+            *dinonoma.told.lock().unwrap().last().unwrap(),
+            serde_json::json!([{ "model": "pair", "memory_mib": 90 }])
+        );
+        registry.release_resource("gpu", "pair");
+        rooms.found(registry.held_rooms(&rooms).await).await;
+        assert_eq!(
+            *dinonoma.told.lock().unwrap().last().unwrap(),
+            serde_json::json!([])
+        );
     }
 
     #[tokio::test]

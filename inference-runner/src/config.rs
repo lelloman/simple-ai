@@ -70,6 +70,9 @@ pub struct Config {
     /// one rank of a model split across two machines). Off unless configured.
     #[serde(default)]
     pub reservations: Option<ReservationsConfig>,
+    /// Asks Dinonoma for memory before a model loads, on a machine shared with CI jobs.
+    #[serde(default)]
+    pub dinonoma: Option<crate::room::RoomConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

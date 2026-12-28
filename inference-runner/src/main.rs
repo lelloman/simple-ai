@@ -15,6 +15,7 @@ mod engine;
 mod error;
 mod gateway;
 mod ocr;
+mod room;
 mod state;
 
 use config::Config;
@@ -305,6 +306,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !config.engine_idle_unload_secs.is_empty() {
         registry.spawn_idle_unloader(std::time::Duration::from_secs(30));
+    }
+
+    if let Some(dinonoma) = &config.dinonoma {
+        registry.share_memory(room::Rooms::new(dinonoma.clone())?);
+        tracing::info!("Asking {} for room before each load", dinonoma.url);
     }
 
     // Create shared state
