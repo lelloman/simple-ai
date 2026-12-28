@@ -280,4 +280,6 @@ Installed on halo2 on 2026-12-28; the CPU setup is kept there as `config.toml.be
 and the runner of the same suffix. Through the gateway, two bulk requests at a time and questions
 meanwhile were all served.
 
-Not verified yet: running beside DeepSeek, and how much the two slow each other down.
+Beside DeepSeek (2026-12-28, 11 GiB of halo2 left free by both): it starts in 67 s, and a question
+takes 18 ms while DeepSeek is idle. With batches of 128 passages at the same time, DeepSeek writes
+20 tokens/s instead of 32, passages go at 22 a second, and a question takes 0.5 s, 6.7 at most.

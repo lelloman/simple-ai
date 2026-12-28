@@ -190,3 +190,19 @@ engine_model = "deepseek-v4.1-flash-uncensored-ud-q2-k-xl"
 # [model_routes."qwen3.8-flash-next-uncensored-iq4xs"]
 # engine = "halogen"
 # engine_model = "qwen3.8-flash-next-uncensored-iq4xs"
+
+# This halo is shared with CI, which Dinonoma places: it makes room before a model loads
+# (owner, 2026-12-28). A model not listed gets the whole machine.
+[dinonoma]
+url = "https://dinonoma.lan.lelloman.com"
+machine = "strix-halo-02"
+
+# Measured 2026-12-28, plus some: 107 GiB on the GPU for DeepSeek's half, 24.2 GiB for JEV,
+# 6.4 for the embeddings (vLLM, 2 GiB of cache), 2.8 for AST, 1.6 for GLiNER.
+[dinonoma.model_mib]
+"deepseek-v4.1-flash-ud-q2-k-xl" = 114688
+"deepseek-v4.1-flash-uncensored-ud-q2-k-xl" = 114688
+"autotrust/JEV-9B" = 27648
+"Qwen/Qwen3-Embedding-0.6B" = 7168
+"ast-audioset" = 3584
+"fastino/gliner2.5-multi-v1" = 2560
