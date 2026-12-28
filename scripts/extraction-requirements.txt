@@ -1,6 +1,6 @@
 # Install a matching CPU/CUDA torch wheel separately (see setup-extraction.sh).
 gliner2[local]==2.2.0
-transformers==5.25.0
+transformers==5.27.1
 peft==0.22.0
 sentencepiece==0.2.3
-protobuf==7.37.0
+protobuf==7.37.1

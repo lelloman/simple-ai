@@ -1,4 +1,4 @@
 # Install the host's ROCm-capable torch wheel separately before this file.
-transformers==5.25.0
+transformers==5.27.1
 sentencepiece==0.2.3
-protobuf==7.37.0
+protobuf==7.37.1
