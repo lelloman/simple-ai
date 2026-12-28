@@ -1141,8 +1141,24 @@ pub struct TextEmbeddingEngineConfig {
     pub enabled: bool,
     pub command: Vec<String>,
     pub model_path: Option<String>,
+    /// Texts in one forward pass; vLLM batches by itself and ignores it.
     pub batch_size: u32,
     pub device: String,
+    pub server: TextEmbeddingServer,
+    /// Tuning passed on to vLLM. What decides the vectors is fixed by the engine.
+    pub vllm_args: Vec<String>,
+    /// Requests advertised and served at once. The provider script takes one at a time.
+    pub parallel: u32,
+}
+/// What `command` starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextEmbeddingServer {
+    /// scripts/simple_ai_embedding_provider.py.
+    #[default]
+    Provider,
+    /// A command ending in `vllm serve`, possibly in a container.
+    Vllm,
 }
 impl Default for TextEmbeddingEngineConfig {
     fn default() -> Self {
@@ -1152,6 +1168,9 @@ impl Default for TextEmbeddingEngineConfig {
             model_path: None,
             batch_size: 64,
             device: "cuda".into(),
+            server: TextEmbeddingServer::Provider,
+            vllm_args: vec![],
+            parallel: 1,
         }
     }
 }
@@ -1219,6 +1238,26 @@ mod tests {
             "text_embeddings"
         );
         assert_eq!(TextEmbeddingEngineConfig::default().device, "cuda");
+        let vllm: Config = ConfigLoader::builder()
+            .add_source(File::from_str(
+                include_str!("../../deploy/halogen/halo2.runner.example.toml"),
+                FileFormat::Toml,
+            ))
+            .add_source(File::from_str(
+                include_str!("../../deploy/pytorch-embeddings/halo.vllm.runner-overlay.toml"),
+                FileFormat::Toml,
+            ))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+        let embeddings = vllm.engines.text_embeddings;
+        assert_eq!(embeddings.command.last().unwrap(), "serve");
+        let group = &vllm.engine_resources["text_embeddings"];
+        for peer in ["halogen", "decisions", "llama_cpp"] {
+            assert_ne!(group, &vllm.engine_resources[peer]);
+        }
+        crate::engine::TextEmbeddingEngine::new(embeddings).unwrap();
     }
 
     #[test]

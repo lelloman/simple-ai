@@ -13,6 +13,11 @@ use tokio::{
 
 const STDERR_BYTES: usize = 8192;
 
+/// Servers with processes of their own, killed as a group.
+fn has_children(engine: &str) -> bool {
+    matches!(engine, "tag" | "tagger" | "vllm_embeddings")
+}
+
 pub(super) async fn start(
     command: &mut Command,
     client: &reqwest::Client,
@@ -23,7 +28,7 @@ pub(super) async fn start(
 ) -> Result<Child> {
     // Async vLLM chat has a separate engine-core child, unlike offline providers.
     #[cfg(unix)]
-    if matches!(engine, "tag" | "tagger") {
+    if has_children(engine) {
         command.process_group(0);
     }
     tracing::info!(engine, model, port, "Spawning provider (HF_HUB_OFFLINE=1)");
@@ -37,7 +42,7 @@ pub(super) async fn start(
             tracing::warn!(engine, model, %error, "Provider spawn failed");
             Error::LoadFailed(format!("{engine} provider for {model}: {error}"))
         })?;
-    let mut startup_group = ProcessGroup(if matches!(engine, "tag" | "tagger") {
+    let mut startup_group = ProcessGroup(if has_children(engine) {
         child.id()
     } else {
         None

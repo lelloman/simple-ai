@@ -249,3 +249,23 @@ Drain halo2, remove only the overlay's engine, resource and route entries, resto
 its previous runner binary/config and restart. Restore the prior RTX runner
 binary after draining, without changing its config/provider/environment. Existing
 RTX and halo2 engines and resource groups remain intact; no vectors or databases are migrated.
+
+## vLLM on the graphics card
+
+`server = "vllm"` makes the same engine start `vllm serve` instead of the provider script: same
+model, revision, API and checks. `command` ends with `serve`; the engine adds the model, `vllm_args`
+(tuning) and what decides the vectors (pooling, fp16). Texts are cut at 512 tokens, as the script
+does. Up to `parallel` requests are served at once, those with fewer texts first. To unload, it is
+asked to stop and killed only after 20 s, because a killed `podman run` leaves its container behind.
+
+Overlay: `deploy/pytorch-embeddings/halo.vllm.runner-overlay.toml`. Measured on 2026-12-28 on Italian
+passages of 1,500 characters (about 430 tokens), without the gateway:
+
+| | Texts/s | Cosine with the CPU's fp32, minimum of 360 |
+|---|---|---|
+| Halo2, provider on 4 CPU threads (as qualified above) | 0.7 | reference |
+| Halo2's card, provider with PyTorch ROCm | 24.5 | 0.999996 |
+| Halo2's card, vLLM | 42 (51.5 at 1,220 characters) | 0.999998 |
+
+Not verified yet: a start while another engine loads on the card (it failed once without
+`--kv-cache-memory-bytes`), and how much the two slow each other down.

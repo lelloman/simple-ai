@@ -1,0 +1,36 @@
+# Embeddings on a Strix Halo's graphics card, with vLLM (docs/halo2-embeddings.md, "vLLM").
+# Merge into strix-halo-01's or -02's existing config; preserve all existing tables/members.
+# On halo2 it replaces halo2.runner-overlay.toml.
+[engines.text_embeddings]
+enabled = true
+server = "vllm"
+device = "cuda" # what torch calls ROCm too
+parallel = 3
+model_path = "/home/lelloman/.simple-ai-embedding/model"
+command = [
+  "/usr/bin/podman", "run", "--rm", "--replace", "--pull=never", "--name", "simple-ai-embeddings",
+  # In the runner's cgroup, so that it does not outlive the runner.
+  "--cgroups=disabled",
+  "--network", "host", "--device", "/dev/kfd", "--device", "/dev/dri",
+  "--group-add", "keep-groups", "--security-opt", "label=disable",
+  "-v", "/home/lelloman/.simple-ai-embedding/model:/home/lelloman/.simple-ai-embedding/model:ro",
+  "-e", "HF_HUB_OFFLINE=1", "-e", "VLLM_NO_USAGE_STATS=1", "-e", "DO_NOT_TRACK=1",
+  # Its internal port too stays off the network.
+  "-e", "VLLM_HOST_IP=127.0.0.1",
+  # docker.io/rocm/vllm:rocm7.13.0_gfx1151_ubuntu24.04_py3.13_pytorch_2.10.0_vllm_0.19.1
+  "--entrypoint", "vllm", "45e8eef0d945", "serve",
+]
+vllm_args = [
+  "--attention-backend", "TRITON_ATTN", "--max-num-seqs", "64", "--max-num-batched-tokens", "8192",
+  "--no-enable-prefix-caching",
+  # Fixed: measured at start, memory taken meanwhile by another engine would count as its own.
+  "--gpu-memory-utilization", "0.05", "--kv-cache-memory-bytes", "2G",
+]
+
+[engine_resources]
+# Beside the card's other engines: it takes a few GB and evicts none.
+text_embeddings = "gpu:text_embeddings"
+
+[model_routes."Qwen/Qwen3-Embedding-0.6B"]
+engine = "text_embeddings"
+engine_model = "Qwen/Qwen3-Embedding-0.6B"

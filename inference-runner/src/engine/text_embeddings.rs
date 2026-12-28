@@ -1,7 +1,8 @@
-//! Managed CPU/CUDA Qwen embedding process. Loading/unloading is exclusive with in-flight requests.
+//! Managed Qwen embedding process: the provider script (CPU/CUDA/ROCm) or vLLM. Loading/unloading
+//! is exclusive with in-flight requests.
 use super::{ChatCompletionStream, EngineHealth, InferenceEngine, ModelInfo};
 use crate::{
-    config::TextEmbeddingEngineConfig,
+    config::{TextEmbeddingEngineConfig, TextEmbeddingServer},
     error::{Error, Result},
 };
 use async_trait::async_trait;
@@ -14,9 +15,40 @@ use tokio::{
     sync::{Mutex, RwLock},
 };
 
+/// What the model is given of a text. The provider script cuts there too.
+const MAX_TOKENS: u32 = 512;
+/// How long vLLM has to leave on its own. In a container it must: killing the client that started
+/// it leaves the container, and its memory, behind.
+const GRACE: Duration = Duration::from_secs(20);
+
 struct Server {
     port: u16,
-    process: Mutex<Child>,
+    process: Mutex<Process>,
+}
+struct Process {
+    child: Child,
+    /// Of vLLM, which has an engine process besides the server's.
+    group: Option<super::provider::ProcessGroup>,
+}
+impl Process {
+    async fn stop(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let (Some(_), Some(pid)) = (&self.group, self.child.id()) {
+            use nix::{sys::signal, unistd::Pid};
+            let _ = signal::kill(Pid::from_raw(pid as i32), signal::Signal::SIGTERM);
+            if tokio::time::timeout(GRACE, self.child.wait())
+                .await
+                .is_err()
+            {
+                tracing::warn!("vLLM embeddings did not stop when asked; killing them");
+            }
+        }
+        if let Some(group) = &mut self.group {
+            group.terminate()?;
+            group.0 = None;
+        }
+        self.child.kill().await
+    }
 }
 pub struct TextEmbeddingEngine {
     revisions: super::revision::Revisions,
@@ -34,6 +66,17 @@ impl TextEmbeddingEngine {
         if !matches!(config.device.as_str(), "cpu" | "cuda") {
             return Err(Error::InvalidRequest(
                 "embedding device must be cpu or cuda".into(),
+            ));
+        }
+        let vllm = config.server == TextEmbeddingServer::Vllm;
+        if vllm && (config.model_path.is_none() || config.device != "cuda") {
+            return Err(Error::InvalidRequest(
+                "vLLM embeddings require model_path and a graphics card".into(),
+            ));
+        }
+        if config.parallel == 0 || config.parallel > if vllm { 16 } else { 1 } {
+            return Err(Error::InvalidRequest(
+                "embedding parallel must be 1, or 1–16 with vLLM".into(),
             ));
         }
         let client = Client::builder()
@@ -87,14 +130,16 @@ impl InferenceEngine for TextEmbeddingEngine {
     fn engine_type(&self) -> &'static str {
         "text_embeddings"
     }
-    // The Python provider serializes HTTP requests and batches within each request.
+    // The Python provider serializes HTTP requests and batches within each request; vLLM batches
+    // across them.
+    #[allow(clippy::misnamed_getters)]
     fn batch_size(&self) -> u32 {
-        1
+        self.config.parallel
     }
     async fn health_check(&self) -> Result<EngineHealth> {
         let guard = self.server.read().await;
         let loaded = if let Some(s) = guard.as_ref() {
-            matches!(s.process.lock().await.try_wait(), Ok(None))
+            matches!(s.process.lock().await.child.try_wait(), Ok(None))
         } else {
             false
         };
@@ -118,7 +163,7 @@ impl InferenceEngine for TextEmbeddingEngine {
         self.check_model(id)?;
         let mut guard = self.server.write().await;
         if let Some(s) = guard.as_ref() {
-            if matches!(s.process.lock().await.try_wait(), Ok(None)) {
+            if matches!(s.process.lock().await.child.try_wait(), Ok(None)) {
                 return Ok(());
             }
         }
@@ -135,7 +180,35 @@ impl InferenceEngine for TextEmbeddingEngine {
             .port();
         drop(listener);
         let mut command = Command::new(&self.config.command[0]);
-        command.args(&self.config.command[1..]).args([
+        command.args(&self.config.command[1..]);
+        if self.config.server == TextEmbeddingServer::Vllm {
+            // Checked by new(). vLLM wants the model first.
+            let path = self.config.model_path.as_deref().unwrap_or_default();
+            command.arg(path).args(&self.config.vllm_args);
+            command.args(["--served-model-name", id]);
+            command.args(["--runner", "pooling", "--dtype", "float16"]);
+            command.args(["--max-model-len", &(MAX_TOKENS * 2).to_string()]);
+            command.args(["--scheduling-policy", "priority"]);
+            command.args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+            let child = super::provider::start(
+                &mut command,
+                &self.client,
+                "vllm_embeddings",
+                id,
+                port,
+                600,
+            )
+            .await?;
+            *guard = Some(Server {
+                port,
+                process: Mutex::new(Process {
+                    group: Some(super::provider::ProcessGroup(child.id())),
+                    child,
+                }),
+            });
+            return Ok(());
+        }
+        command.args([
             "--model",
             id,
             "--revision",
@@ -157,7 +230,7 @@ impl InferenceEngine for TextEmbeddingEngine {
                 .await?;
         *guard = Some(Server {
             port,
-            process: Mutex::new(child),
+            process: Mutex::new(Process { child, group: None }),
         });
         Ok(())
     }
@@ -169,7 +242,7 @@ impl InferenceEngine for TextEmbeddingEngine {
                 .process
                 .lock()
                 .await
-                .kill()
+                .stop()
                 .await
                 .map_err(|e| Error::Internal(e.to_string()))?;
         }
@@ -180,7 +253,12 @@ impl InferenceEngine for TextEmbeddingEngine {
         simple_ai_common::text_embeddings::validate(inputs).map_err(Error::InvalidRequest)?;
         let server = self.server.clone();
         let client = self.client.clone();
-        let request = serde_json::json!({"model": id, "input": inputs});
+        let mut request = serde_json::json!({"model": id, "input": inputs});
+        if self.config.server == TextEmbeddingServer::Vllm {
+            request["truncate_prompt_tokens"] = MAX_TOKENS.into();
+            // Lower goes first: a question is not kept behind a batch.
+            request["priority"] = inputs.len().into();
+        }
         // The guard survives caller cancellation so GPU ownership cannot change mid-inference.
         tokio::spawn(async move {
             let guard = server.read().await;
@@ -357,6 +435,7 @@ mod tests {
             .process
             .lock()
             .await
+            .child
             .kill()
             .await
             .unwrap();
@@ -372,5 +451,73 @@ mod tests {
             vec![id.clone()]
         );
         engine.unload_model(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vllm_serves_requests_together_and_is_asked_to_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let stopped = dir.path().join("stopped");
+        let config = TextEmbeddingEngineConfig {
+            command: vec![
+                "python3".into(),
+                format!(
+                    "{}/../tests/fixtures/embedding-provider.py",
+                    env!("CARGO_MANIFEST_DIR")
+                ),
+                "--stopped-file".into(),
+                stopped.display().to_string(),
+                "serve".into(),
+            ],
+            vllm_args: vec!["--max-num-seqs".into(), "64".into()],
+            server: TextEmbeddingServer::Vllm,
+            model_path: Some(dir.path().display().to_string()),
+            parallel: 2,
+            ..Default::default()
+        };
+        for invalid in [
+            TextEmbeddingEngineConfig {
+                model_path: None,
+                ..config.clone()
+            },
+            TextEmbeddingEngineConfig {
+                device: "cpu".into(),
+                ..config.clone()
+            },
+            TextEmbeddingEngineConfig {
+                parallel: 17,
+                ..config.clone()
+            },
+            TextEmbeddingEngineConfig {
+                server: TextEmbeddingServer::Provider,
+                ..config.clone()
+            },
+        ] {
+            assert!(TextEmbeddingEngine::new(invalid).is_err());
+        }
+        let id = simple_ai_common::text_embeddings::MODEL_ID;
+        let engine = Arc::new(TextEmbeddingEngine::new(config).unwrap());
+        assert_eq!(engine.batch_size(), 2);
+        engine.load_model(id).await.unwrap();
+        let held = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.embed(id, &["hold".to_string()]).await }
+        });
+        // Answered while the other is still being served; the fixture checks the fields of vLLM.
+        let texts = ["a".to_string(), "b".to_string()];
+        assert_eq!(engine.embed(id, &texts).await.unwrap().len(), 2);
+        assert!(!held.is_finished());
+        let port = engine.server.read().await.as_ref().unwrap().port;
+        engine
+            .client
+            .get(format!("http://127.0.0.1:{port}/release"))
+            .send()
+            .await
+            .unwrap();
+        held.await.unwrap().unwrap();
+        assert!(!stopped.exists());
+        engine.unload_model(id).await.unwrap();
+        assert!(stopped.exists(), "it left by itself");
+        engine.load_model(id).await.unwrap();
+        engine.unload_model(id).await.unwrap();
     }
 }
