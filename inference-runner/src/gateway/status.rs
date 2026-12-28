@@ -505,6 +505,7 @@ mod tests {
             engine_idle_unload_secs: Default::default(),
             ocr: OcrConfig::default(),
             reservations: None,
+            dinonoma: None,
         }
     }
 

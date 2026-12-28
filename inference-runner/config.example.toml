@@ -399,3 +399,15 @@ batch_size = 32
 num_threads = 4
 # When enabling auto/cuda mode, also add translation = "cuda:0" to the
 # existing [engine_resources] table, matching other GPU engines on this host.
+
+# A machine shared with CI jobs that Dinonoma places: before a load the runner asks for the
+# model's memory, and CI gives way by that much. The model loads anyway if Dinonoma does not
+# answer or no room comes within wait_secs.
+# [dinonoma]
+# url = "https://dinonoma.example"
+# machine = "strix-halo-01"        # as Dinonoma names it
+# wait_secs = 120
+# [dinonoma.model_mib]             # by local model name; one not listed gets the whole machine
+# "Qwen4-35B-A3B-Q4_K_M" = 38912
+# [dinonoma.reserved_mib]          # while a peer reserves the group ([reservations])
+# "gpu:0" = 114688

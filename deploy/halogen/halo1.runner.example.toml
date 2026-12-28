@@ -179,3 +179,17 @@ aliases = ["qwen4-35b-a3b"]
 # RUNNER__RESERVATIONS__TOKEN.
 [reservations]
 token = "REPLACE_WITH_RESERVATION_TOKEN"
+
+# This halo is shared with CI, which Dinonoma places: it makes room before a model loads
+# (owner, 2026-12-28). A model not listed gets the whole machine.
+[dinonoma]
+url = "https://dinonoma.lan.lelloman.com"
+machine = "strix-halo-01"
+
+# Measured 2026-12-28: 23.3 GiB on the GPU and 12 in the process, with 131k context.
+[dinonoma.model_mib]
+"Qwen4-35B-A3B-Q4_K_M" = 38912
+
+# DeepSeek's half, while halo2 has the GPU reserved: about 107 GiB of GPU memory.
+[dinonoma.reserved_mib]
+"gpu:0" = 114688
