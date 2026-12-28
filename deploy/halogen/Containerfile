@@ -1,4 +1,4 @@
-FROM ghcr.io/peonist-ai/halogen-flash-server@sha256:51ed7f47a4fa630d5f6ac5b196d3ea1a3c19a198ea8616fa06e2ef21535de3ba
+FROM ghcr.io/peonist-ai/halogen-flash-server@sha256:b6811d911183d85006443a6d91d59d6735441db6ce68ccd11a73a23eb1079525
 COPY kv_admission.py patch_api.py /halogen/tools/
 RUN python3 /halogen/tools/patch_api.py /halogen/tools/serve_api.py
 COPY test_kv_admission.py check_api_integration.py /halogen/checks/
