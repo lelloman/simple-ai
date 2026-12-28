@@ -1,12 +1,28 @@
 """Managed embedding fixture: controlled valid and malformed results."""
 import argparse
 import json
+import pathlib
+import signal
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, required=True)
+parser.add_argument("--runner")
+parser.add_argument("--published", type=int)
+parser.add_argument("--host")
+parser.add_argument("--stopped-file", type=pathlib.Path)
 args, _ = parser.parse_known_args()
+if args.runner == "pooling":
+    # vLLM refuses anything between "serve" and the model.
+    assert not sys.argv[sys.argv.index("serve") + 1].startswith("-")
+    assert args.published == args.port and args.host == "0.0.0.0"
+if args.stopped_file:
+    def stop(*_):
+        args.stopped_file.touch()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
 busy = threading.Event()
 # A request for ["hold"] stays in flight until GET /release.
 released = threading.Event()
@@ -28,6 +44,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         assert self.path == "/v1/embeddings"
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if args.runner == "pooling":  # as vLLM
+            assert data["truncate_prompt_tokens"] == 512
+            assert data["priority"] == len(data["input"])
         busy.set()
         if data["input"] == ["hold"]:
             released.wait(120)
