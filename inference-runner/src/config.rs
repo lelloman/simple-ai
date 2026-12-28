@@ -1306,6 +1306,18 @@ mod tests {
             .values()
             .all(|target| !target.eq_ignore_ascii_case(&uncensored.model_id)));
         assert!(halo2.reservations.is_none());
+        // Every model it serves has a size; one without would take the whole machine.
+        let shared = halo2.dinonoma.as_ref().unwrap();
+        for id in [
+            "deepseek-v4.1-flash-ud-q2-k-xl",
+            &uncensored.model_id,
+            "autotrust/JEV-9B",
+            "Qwen/Qwen3-Embedding-0.6B",
+            "ast-audioset",
+            "fastino/gliner2.5-multi-v1",
+        ] {
+            assert!(shared.size(id).is_some(), "{id}");
+        }
         let halo1 = load(include_str!(
             "../../deploy/halogen/halo1.runner.example.toml"
         ));
